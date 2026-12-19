@@ -1,5 +1,17 @@
 /**
- * Watch Party — background service worker (Manifest V3).
+ * Watch Party — background script (Manifest V3).
+ *
+ * One file, two background models: Chromium runs it as a service
+ * worker (manifest "background.service_worker"), Firefox runs it
+ * as a non-persistent event page (manifest "background.scripts").
+ * The manifest declares both keys pointing here; Chromium 121+
+ * ignores "scripts" and Firefox 121+ starts the event page even
+ * with "service_worker" present, so a single package installs on
+ * both. To stay valid in both models this file must remain
+ * DOM-free (no window/document/localStorage), keep no state in
+ * globals across sleeps (all state lives in chrome.storage), and
+ * register every listener synchronously at the top level — all
+ * three rules are followed below.
  *
  * Owns room state. Rooms live in chrome.storage.local under
  * `party:<CODE>`:
@@ -132,18 +144,45 @@ async function tabsInRoom(code) {
   return tabIds;
 }
 
+/**
+ * Send a message to a tab, tolerating both completion styles:
+ * Chromium MV3 returns a promise from tabs.sendMessage when no
+ * callback is given, while Firefox's chrome.* alias may return
+ * undefined and report only through the callback/lastError.
+ * Never rejects — a tab without a content script is expected.
+ */
+function sendTabMessage(tabId, message) {
+  return new Promise(function (resolve) {
+    var settled = false;
+    function done() {
+      if (!settled) { settled = true; resolve(); }
+    }
+    try {
+      var maybePromise = chrome.tabs.sendMessage(tabId, message, function () {
+        // Reading lastError marks the failure as handled; the
+        // outcome is the same either way (delivery is best-effort).
+        void (chrome.runtime && chrome.runtime.lastError);
+        done();
+      });
+      if (maybePromise && typeof maybePromise.then === 'function') {
+        maybePromise.then(done, done);
+      }
+    } catch (e) {
+      done();
+    }
+  });
+}
+
 /** Send the latest state to every tab in the room except the sender. */
 async function broadcastSync(state, action, fromTabId) {
   var tabIds = await tabsInRoom(state.code);
   await Promise.all(tabIds.map(function (tabId) {
     if (tabId === fromTabId) return Promise.resolve();
-    return chrome.tabs.sendMessage(tabId, {
+    return sendTabMessage(tabId, {
       type: 'party-sync',
       state: state,
       action: action || 'sync',
       fromTabId: fromTabId
-    }).catch(function () {
-      // Tab may have navigated away or have no content script; ignore.
     });
   }));
 }

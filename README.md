@@ -15,7 +15,7 @@ same timestamp — with play, pause, and seek kept in sync across tabs.
   popup, or just open an invite link — the content script auto-joins
   and seeks to where the room is *now* (link timestamp + elapsed time).
 - **Synced playback**: play, pause, and seek in one tab propagate to
-  every other tab in the room through the background service worker.
+  every other tab in the room through the background script.
 - **Drift correction**: every 5 seconds each tab compares its position
   with the room state and resyncs if it has drifted more than 2 seconds.
 - **In-page overlay**: room code, *Sync now*, *Play/Pause for
@@ -43,6 +43,45 @@ mental model; see [Upgrade path](#-upgrade-path-to-real-time-cross-device-sync).
 3. Turn on **Developer mode**.
 4. Click **Load unpacked** and select this folder.
 5. Pin the Watch Party icon to the toolbar for easy access.
+
+## 🌐 Browser support
+
+One package, no per-browser build.
+
+| Browser | Status |
+|---|---|
+| Chrome, Edge, Brave, Opera (Chromium 121+) | Supported. `minimum_chrome_version` is 121 (see the background note below). |
+| Firefox 121+ (MV3) | Supported. The manifest carries `browser_specific_settings.gecko` (id `watch-party@gandipraneeth.github.io`, `strict_min_version` 121.0). For a temporary install, open `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on** and pick `manifest.json`. If YouTube auto-join does not trigger, check `about:addons` → Watch Party → **Permissions** and allow access to youtube.com — Firefox lets users grant/revoke host access per site. |
+| Safari | Not directly supported. Safari web extensions must be converted and wrapped with Apple's Xcode tooling (`safari-web-extension-converter`) and shipped as a Mac/iOS app; this repository does not include that Xcode project. |
+
+**Background compatibility (why 121+):** Chromium MV3 runs the
+background as a service worker (`background.service_worker`);
+Firefox MV3 runs it as a non-persistent event page
+(`background.scripts`). The manifest declares **both** keys pointing
+at the same `background.js`. Chromium 121+ ignores `scripts`, and
+Firefox 121+ starts the event page even when `service_worker` is
+present — but older versions of each engine reject the other key,
+so no single manifest can cover pre-121 browsers; 121 is the floor
+for one shared package. `background.js` is written for both models:
+DOM-free, no state held in globals (everything lives in
+`chrome.storage`), and all listeners registered synchronously at
+the top level. The other APIs used (`storage` incl. the
+`storage.session` fallback to `local`, `tabs.query`/`sendMessage`/
+`update`/`onRemoved`, `runtime` messaging, and
+`scripting.executeScript` with `{ target: { tabId }, files: [...] }`)
+are supported by both engines; the two calls whose completion style
+differs between engines (`tabs.sendMessage` broadcasts and
+`scripting.executeScript`) go through helpers that accept either a
+returned promise or a callback/`lastError` completion.
+
+The popup and the in-page overlay are responsive: they fit narrow
+widths and 100–150% zoom without clipping, long invite links wrap
+instead of overflowing, and every button/input has a touch target
+at least 44px tall (overlay buttons stack full-width on phone-width
+pages). The overlay's shadow-DOM styles are fully self-contained —
+page CSS cannot leak in or out. Compatibility screenshots live in
+`compat/` (development artifacts — exclude that folder from store
+upload zips).
 
 ## 🍿 How to use
 

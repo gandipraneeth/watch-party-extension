@@ -12,6 +12,16 @@
  * Enable on this tab: inject lib/party.js + content.js into the
  * active tab via chrome.scripting (activeTab) so generic HTML5
  * video pages work outside YouTube.
+ *
+ * Cross-browser notes (Chromium MV3 + Firefox MV3):
+ *   - Messaging/tab calls use the callback form of chrome.* — it is
+ *     supported by both engines (Firefox aliases chrome.* with
+ *     callbacks next to its promise-based browser.* namespace).
+ *   - scripting.executeScript is feature-detected and driven
+ *     through a helper that accepts either a returned promise or a
+ *     callback/lastError completion, so a silent no-op return can
+ *     never be mistaken for success. The { target: { tabId },
+ *     files: [...] } argument shape is supported by both engines.
  */
 (function () {
   'use strict';
@@ -59,12 +69,62 @@
   }
 
   function copyText(text) {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      return navigator.clipboard.writeText(text);
+    function legacyCopy() {
+      // Fallback for contexts where the async clipboard API is
+      // missing or rejects (it can in some Firefox/Safari setups):
+      // copy from a temporary field holding exactly this text.
+      var field = document.createElement('textarea');
+      field.value = text;
+      field.setAttribute('readonly', '');
+      field.style.position = 'fixed';
+      field.style.opacity = '0';
+      document.body.appendChild(field);
+      field.select();
+      try { document.execCommand('copy'); } catch (e) { /* best effort */ }
+      field.remove();
+      return Promise.resolve();
     }
-    els['share-link'].select();
-    document.execCommand('copy');
-    return Promise.resolve();
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).catch(legacyCopy);
+    }
+    return legacyCopy();
+  }
+
+  // Inject files into a tab. Works whether the engine's
+  // scripting.executeScript returns a promise (Chromium MV3,
+  // Firefox browser.*) or only reports through a callback +
+  // runtime.lastError (Firefox chrome.* alias): whichever signal
+  // arrives first settles the promise, and a lastError rejects.
+  function executeScriptFiles(tabId, files) {
+    return new Promise(function (resolve, reject) {
+      var scripting = (typeof chrome !== 'undefined' && chrome.scripting) ||
+        (typeof browser !== 'undefined' && browser.scripting) || null;
+      if (!scripting || typeof scripting.executeScript !== 'function') {
+        reject(new Error('scripting API unavailable'));
+        return;
+      }
+      var settled = false;
+      function done(err) {
+        if (settled) return;
+        settled = true;
+        if (err) reject(err); else resolve();
+      }
+      try {
+        var maybePromise = scripting.executeScript(
+          { target: { tabId: tabId }, files: files },
+          function () {
+            var err = (typeof chrome !== 'undefined' && chrome.runtime &&
+              chrome.runtime.lastError) || null;
+            done(err ? new Error(err.message || 'executeScript failed') : null);
+          }
+        );
+        if (maybePromise && typeof maybePromise.then === 'function') {
+          maybePromise.then(function () { done(null); }, done);
+        }
+      } catch (e) {
+        done(e);
+      }
+    });
   }
 
   function inviteLinkFor(state) {
@@ -200,13 +260,10 @@
     if (!currentTab) { setStatus('No active tab found.', 'error'); return; }
     els['enable-btn'].disabled = true;
     try {
-      await chrome.scripting.executeScript({
-        target: { tabId: currentTab.id },
-        files: ['lib/party.js', 'content.js']
-      });
+      await executeScriptFiles(currentTab.id, ['lib/party.js', 'content.js']);
       setStatus('Watch Party is enabled on this tab — look for the overlay.', 'success');
     } catch (e) {
-      setStatus('Could not enable here. Chrome blocks extensions on some pages (e.g. chrome:// pages).', 'error');
+      setStatus('Could not enable here. Browsers block extensions on internal pages (e.g. chrome:// or about: pages) and on some protected sites.', 'error');
     } finally {
       els['enable-btn'].disabled = false;
     }

@@ -213,25 +213,59 @@
     if (overlayHost) return;
     overlayHost = document.createElement('div');
     overlayHost.id = 'watch-party-overlay-host';
-    overlayHost.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483647;';
+    // Positioned against the viewport with safe-area insets so the
+    // card stays fully on-screen on phones (notches, home bars)
+    // and can never push the page sideways.
+    overlayHost.style.cssText =
+      'position:fixed;' +
+      'right:max(12px, env(safe-area-inset-right, 0px));' +
+      'bottom:max(12px, env(safe-area-inset-bottom, 0px));' +
+      'max-width:calc(100vw - 24px);' +
+      'z-index:2147483647;';
     var shadow = overlayHost.attachShadow({ mode: 'open' });
 
+    // Fully self-contained styles: :host resets every inherited
+    // property the page could leak in (font, size, line-height,
+    // colour, text alignment), then each element sets what it
+    // needs. No page CSS is relied on or affected.
     var style = document.createElement('style');
     style.textContent = [
-      ':host { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }',
-      '.card { background: rgba(24, 18, 43, 0.94); color: #f3f0ff; border: 1px solid rgba(167, 139, 250, 0.45);',
-      '  border-radius: 14px; padding: 12px 14px; width: 230px; box-shadow: 0 10px 30px rgba(0,0,0,0.45);',
-      '  backdrop-filter: blur(6px); }',
-      '.title { font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #c4b5fd; }',
-      '.code { font-size: 22px; font-weight: 800; letter-spacing: 0.18em; margin: 4px 0 2px; }',
-      '.status { font-size: 12px; color: #d6d0f5; margin-bottom: 10px; }',
+      ':host { all: initial; display: block;',
+      '  font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;',
+      '  font-size: 14px; line-height: 1.45; color: #f3f0ff; text-align: left;',
+      '  -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }',
+      '* { box-sizing: border-box; margin: 0; padding: 0; }',
+      '.card { background: rgba(24, 18, 43, 0.94); color: #f3f0ff;',
+      '  border: 1px solid rgba(167, 139, 250, 0.45); border-radius: 14px;',
+      '  padding: 12px 14px; width: min(260px, calc(100vw - 24px));',
+      '  max-width: calc(100vw - 24px); box-shadow: 0 10px 30px rgba(0,0,0,0.45);',
+      '  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);',
+      '  overflow-wrap: anywhere; }',
+      '.title { font-size: 12px; font-weight: 700; letter-spacing: 0.08em;',
+      '  text-transform: uppercase; color: #c4b5fd; overflow-wrap: anywhere; }',
+      '.code { font-size: 22px; font-weight: 800; letter-spacing: 0.18em;',
+      '  margin: 4px 0 2px; overflow-wrap: anywhere; }',
+      '.status { font-size: 12px; color: #d6d0f5; margin-bottom: 10px;',
+      '  overflow-wrap: anywhere; }',
       '.row { display: flex; gap: 6px; flex-wrap: wrap; }',
-      'button { flex: 1; min-width: 64px; border: 0; border-radius: 9px; padding: 8px 6px; font-size: 12px;',
-      '  font-weight: 600; cursor: pointer; background: #7c3aed; color: #fff; }',
+      'button { flex: 1 1 72px; min-width: 44px; min-height: 44px; border: 0;',
+      '  border-radius: 9px; padding: 10px 8px; font: inherit; font-size: 13px;',
+      '  font-weight: 600; line-height: 1.25; cursor: pointer; background: #7c3aed;',
+      '  color: #fff; white-space: normal; overflow-wrap: anywhere;',
+      '  touch-action: manipulation; -webkit-tap-highlight-color: transparent; }',
       'button:hover { background: #8b5cf6; }',
+      'button:focus-visible { outline: 2px solid #c4b5fd; outline-offset: 2px; }',
       'button.secondary { background: rgba(255,255,255,0.12); color: #f3f0ff; }',
       'button.secondary:hover { background: rgba(255,255,255,0.2); }',
-      '.start { width: auto; }'
+      '.start { flex: 1 1 auto; }',
+      // Phones and narrow windows: full-width stacked buttons give
+      // the largest thumb targets and leave no room for overflow.
+      '@media (max-width: 480px) {',
+      '  .card { width: min(280px, calc(100vw - 24px)); padding: 12px; }',
+      '  .code { font-size: 20px; letter-spacing: 0.12em; }',
+      '  .row { flex-direction: column; }',
+      '  button { flex: 1 1 auto; width: 100%; }',
+      '}'
     ].join('\n');
     shadow.appendChild(style);
 
@@ -242,12 +276,12 @@
       '<div class="code" data-el="code"></div>' +
       '<div class="status" data-el="status"></div>' +
       '<div class="row" data-el="room-actions">' +
-      '  <button data-el="sync">Sync now</button>' +
-      '  <button data-el="toggle">Play for everyone</button>' +
-      '  <button data-el="leave" class="secondary">Leave</button>' +
+      '  <button type="button" data-el="sync">Sync now</button>' +
+      '  <button type="button" data-el="toggle">Play for everyone</button>' +
+      '  <button type="button" data-el="leave" class="secondary">Leave</button>' +
       '</div>' +
       '<div class="row" data-el="start-actions">' +
-      '  <button data-el="start" class="start">Start a watch party</button>' +
+      '  <button type="button" data-el="start" class="start">Start a watch party</button>' +
       '</div>';
     shadow.appendChild(card);
 
