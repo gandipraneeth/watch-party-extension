@@ -1,0 +1,14 @@
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Node (tests use the built-in runner; no deps expected)
+node_modules/
+
+# Local scratch
+*.log
+
+# Development compatibility screenshots (not shipped, not in git)
+compat/

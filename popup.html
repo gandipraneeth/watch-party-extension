@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Watch Party</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="brand">
+    <img class="brand-icon" src="icons/icon48.png" alt="" width="32" height="32">
+    <div>
+      <h1>Watch Party</h1>
+      <p class="tagline">Same video. Same moment.</p>
+    </div>
+  </header>
+
+  <section id="room-status" class="card room-status" hidden>
+    <div class="room-line">
+      <span class="label">In party</span>
+      <span id="room-code" class="room-code"></span>
+    </div>
+    <p id="room-detail" class="muted"></p>
+    <div class="row">
+      <button id="copy-link-btn" class="btn primary" type="button">Copy invite link</button>
+      <button id="leave-btn" class="btn ghost" type="button">Leave</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Start a party</h2>
+    <p class="muted">Create a room from the video in this tab and share the link. Tabs in this browser stay in live sync; on another device the link just opens the video at the shared starting moment.</p>
+    <button id="create-btn" class="btn primary wide" type="button">Create party</button>
+    <div id="share-box" class="share-box" hidden>
+      <label class="label" for="share-link">Invite link</label>
+      <div class="row">
+        <input id="share-link" type="text" readonly>
+        <button id="copy-btn" class="btn" type="button">Copy</button>
+      </div>
+      <p id="share-meta" class="muted small"></p>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Join a party</h2>
+    <p class="muted">Paste an invite link or a 6-character room code.</p>
+    <input id="join-input" type="text" placeholder="Paste invite link or code…" autocomplete="off" spellcheck="false">
+    <button id="join-btn" class="btn primary wide" type="button">Join party</button>
+  </section>
+
+  <section class="card">
+    <h2>Not on YouTube?</h2>
+    <p class="muted">Watch Party starts automatically on YouTube. On any other page with an HTML5 video, enable it for this tab:</p>
+    <button id="enable-btn" class="btn wide" type="button">Enable on this tab</button>
+  </section>
+
+  <p id="status" class="status" role="status" aria-live="polite"></p>
+
+  <footer class="footer">Syncs tabs in this browser &amp; shares timestamped links. No accounts, no tracking — everything stays in local storage. <a href="privacy.html" target="_blank" rel="noopener">Privacy</a></footer>
+
+  <script src="lib/party.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

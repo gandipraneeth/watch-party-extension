@@ -1,0 +1,172 @@
+/* Watch Party popup — polished dark UI, responsive 280–340px wide.
+   Touch targets are at least 44px tall; long URLs and codes wrap
+   instead of overflowing; the layout holds at 100–150% zoom. */
+
+* { box-sizing: border-box; }
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  width: 340px;
+  max-width: 100vw;
+  min-width: 280px;
+  margin: 0;
+  padding: 16px;
+  background: #17112b;
+  color: #f3f0ff;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica,
+    Arial, sans-serif;
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+  min-width: 0;
+}
+
+.brand-icon { border-radius: 9px; flex: none; }
+
+.brand > div { min-width: 0; }
+
+.brand h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  overflow-wrap: anywhere;
+}
+
+.tagline { margin: 1px 0 0; color: #b8aee0; font-size: 12px; overflow-wrap: anywhere; }
+
+.card {
+  background: #221a3f;
+  border: 1px solid rgba(167, 139, 250, 0.28);
+  border-radius: 14px;
+  padding: 13px 14px;
+  margin-bottom: 10px;
+  min-width: 0;
+}
+
+.card h2 { margin: 0 0 5px; font-size: 13.5px; font-weight: 700; overflow-wrap: anywhere; }
+
+.muted { color: #c9c2ec; margin: 0 0 10px; overflow-wrap: anywhere; }
+.muted.small { font-size: 11.5px; margin: 7px 0 0; }
+
+.label {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: #a78bfa;
+  margin-bottom: 5px;
+}
+
+.room-status { border-color: rgba(167, 139, 250, 0.55); background: #2a1f52; }
+
+.room-line { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.room-line .label { margin: 0; }
+.room-code {
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: 0.2em;
+  overflow-wrap: anywhere;
+}
+
+.row { display: flex; gap: 7px; align-items: stretch; flex-wrap: wrap; }
+.row input { flex: 1 1 150px; min-width: 0; }
+.row .btn { flex: 1 1 auto; }
+
+input[type="text"] {
+  width: 100%;
+  min-height: 44px;
+  background: #17112b;
+  border: 1px solid rgba(167, 139, 250, 0.4);
+  border-radius: 9px;
+  color: #f3f0ff;
+  padding: 10px 12px;
+  /* 16px keeps mobile browsers from auto-zooming on focus. */
+  font-size: 16px;
+  font-family: inherit;
+  outline: none;
+  margin-bottom: 9px;
+}
+
+.row input[type="text"] { margin-bottom: 0; }
+input[type="text"]:focus { border-color: #a78bfa; box-shadow: 0 0 0 2px rgba(167, 139, 250, 0.3); }
+input::placeholder { color: #8f86bd; }
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  min-height: 44px;
+  min-width: 44px;
+  border: 0;
+  border-radius: 9px;
+  padding: 10px 14px;
+  font-size: 13px;
+  font-family: inherit;
+  font-weight: 650;
+  cursor: pointer;
+  background: rgba(255, 255, 255, 0.1);
+  color: #f3f0ff;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.btn:hover { background: rgba(255, 255, 255, 0.17); }
+.btn:focus-visible { outline: 2px solid #a78bfa; outline-offset: 2px; }
+.btn.primary { background: #7c3aed; color: #fff; }
+.btn.primary:hover { background: #8b5cf6; }
+.btn.ghost { background: transparent; border: 1px solid rgba(255, 255, 255, 0.22); }
+.btn.ghost:hover { background: rgba(255, 255, 255, 0.08); }
+.btn.wide { width: 100%; }
+.btn:disabled { opacity: 0.55; cursor: default; }
+
+.share-box { margin-top: 11px; min-width: 0; }
+
+.status {
+  min-height: 17px;
+  margin: 4px 2px 8px;
+  font-size: 12px;
+  color: #d8d2f8;
+  overflow-wrap: anywhere;
+}
+.status.error { color: #fda4af; }
+.status.success { color: #86efac; }
+
+.footer { color: #8f86bd; font-size: 11px; margin: 0 2px; overflow-wrap: anywhere; }
+.footer a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  min-width: 44px;
+  padding: 6px 8px;
+  color: #a78bfa;
+  text-decoration: none;
+  font-weight: 600;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.footer a:hover { text-decoration: underline; }
+.footer a:focus-visible { outline: 2px solid #a78bfa; outline-offset: 2px; }
+
+@media (max-width: 320px) {
+  body { padding: 12px; }
+  .card { padding: 12px; }
+  .room-code { font-size: 18px; letter-spacing: 0.12em; }
+  .row .btn { flex: 1 1 100%; }
+  .row input { flex: 1 1 100%; }
+}
