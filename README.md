@@ -2,9 +2,13 @@
 
 > Watch videos together, in sync — same video, same moment.
 
-A Manifest V3 Chrome extension for shared watching. Start a party on a
-video, share the invite link, and everyone who opens it lands at the
-same timestamp — with play, pause, and seek kept in sync across tabs.
+A Manifest V3 browser extension for shared watching. Start a party on
+a video and every tab in the same browser that joins stays in live
+sync — play, pause, seek, and playback rate mirrored across tabs.
+Invite links carry the room code plus a starting position, so someone
+on another device opens the video at the right moment; live
+cross-device sync would need a server and is on the roadmap, not in
+this build (see [Honest scope](#-honest-scope-mvp)).
 
 ## ✨ Features
 
@@ -12,12 +16,24 @@ same timestamp — with play, pause, and seek kept in sync across tabs.
   (unambiguous alphabet — no `0/O` or `1/I` mix-ups) and a shareable
   invite link carrying the video URL, room code, and current timestamp.
 - **Join by link or code**: paste an invite link or bare code in the
-  popup, or just open an invite link — the content script auto-joins
-  and seeks to where the room is *now* (link timestamp + elapsed time).
-- **Synced playback**: play, pause, and seek in one tab propagate to
-  every other tab in the room through the background script.
+  popup, or just open an invite link — on YouTube the content script
+  auto-joins and seeks to where the room is *now* (link timestamp +
+  elapsed time). On other sites, open the link then click *Enable on
+  this tab*.
+- **Synced playback**: play, pause, seek, and playback-rate changes in
+  one tab propagate to every other tab in the room through the
+  background script. Ads are isolated (ad positions are never
+  broadcast, seeks are never applied mid-ad), sync pauses while a tab
+  is buffering, and joining a room that is watching a different video
+  is refused with an overlay warning instead of forcing a seek.
 - **Drift correction**: every 5 seconds each tab compares its position
   with the room state and resyncs if it has drifted more than 2 seconds.
+  Stale broadcasts (older `updatedAt` than the last one applied) are
+  ignored, so a delayed message can never rewind playback.
+- **Room expiry**: rooms live for about 6 hours. Joining an expired
+  room restarts it at your current position instead of extrapolating
+  a stale one. Room codes are validated in the background, and a code
+  collision regenerates a fresh code rather than overwriting a room.
 - **In-page overlay**: room code, *Sync now*, *Play/Pause for
   everyone*, and *Leave* — rendered in a shadow DOM so page styles
   can't break it (or vice versa).
@@ -27,14 +43,17 @@ same timestamp — with play, pause, and seek kept in sync across tabs.
 ## 🎯 Honest scope (MVP)
 
 This build syncs **tabs within the same browser** using
-`chrome.storage.local`, and shares **timestamped links across devices**:
-a friend on another machine who opens your invite link starts at the
-right moment and can then keep their own tabs in sync.
+`chrome.storage.local` — that is the live sync it provides today.
+Invite links carry the **room code + starting position**: a friend on
+another machine who opens your invite link starts at the right moment
+and can then keep their own tabs in sync, but their play/pause/seek
+actions do not reach your tabs (and vice versa).
 
 True real-time sync *across devices* needs a server — browsers can't
-message each other directly. The state shape and message protocol were
-designed so a server can drop in without changing the content script's
-mental model; see [Upgrade path](#-upgrade-path-to-real-time-cross-device-sync).
+message each other directly. That server is roadmap, not shipped. The
+state shape and message protocol were designed so a server can drop in
+without changing the content script's mental model; see
+[Upgrade path](#-upgrade-path-to-real-time-cross-device-sync).
 
 ## 🚀 Install (load unpacked)
 
@@ -94,9 +113,12 @@ upload zips).
 
 **Join a party**
 
-- Open an invite link someone sent you — that's it. You'll seek to the
-  party's current moment automatically, or
-- Click the Watch Party icon, paste the link or room code, and hit
+- Open an invite link someone sent you. On YouTube you'll seek to the
+  party's current moment automatically; on other sites, click
+  *Enable on this tab* after the page loads to start syncing. Live
+  sync works between tabs in the same browser — a link opened on
+  another device shares the starting moment only.
+- Or click the Watch Party icon, paste the link or room code, and hit
   **Join party**.
 
 **During the party**
@@ -157,6 +179,13 @@ node --test
 node --check background.js && node --check content.js && node --check popup.js && node --check lib/party.js
 ```
 
+To build the store upload zip (allowlisted files only, with manifest,
+version, icon-dimension, and content checks; prints the SHA-256):
+
+```bash
+node scripts/package.mjs
+```
+
 To regenerate the PNG icons from the design in `icons/icon.svg`, draw
 the mark (play triangle + two party dots on a violet rounded square)
 at 16/48/128 px — any image editor or a few lines of Pillow will do.
@@ -166,7 +195,7 @@ at 16/48/128 px — any image editor or a few lines of Pillow will do.
 The MVP's room state and message protocol are already server-shaped.
 To sync across devices, add a small WebSocket room server:
 
-- **State** (unchanged): `{ code, videoUrl, position, playing, updatedAt, hostId }`,
+- **State** (unchanged): `{ code, videoUrl, position, playing, playbackRate, createdAt, updatedAt, hostId }`,
   held in memory (or Redis) keyed by room code.
 - **Client → server**: `create-party`, `join-party`, `sync-state`,
   `leave-party` — the exact message types `background.js` handles

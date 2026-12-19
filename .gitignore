@@ -9,3 +9,6 @@ node_modules/
 
 # Local scratch
 *.log
+
+# Development compatibility screenshots (not shipped, not in git)
+compat/

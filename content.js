@@ -7,12 +7,21 @@
  *
  * Responsibilities:
  *   - find the page's <video> (YouTube's html5-main-video first)
+ *     and keep watching for it across SPA navigations
  *   - auto-join when the URL carries ?party=CODE&t=SECONDS
- *   - apply remote play / pause / seek without echo loops
- *   - report local play / pause / seek to the background worker
- *   - drift-check every 5s and resync when off by more than 2s
+ *   - apply remote play / pause / seek / rate without echo loops,
+ *     ignoring stale broadcasts (updatedAt <= last applied)
+ *   - report local play / pause / seek / rate to the background
+ *   - drift-check every 5s and resync when off by more than 2s,
+ *     pausing extrapolation while buffering or during ads
+ *   - isolate ads: never broadcast ad positions, never apply
+ *     seeks while an ad is showing
+ *   - refuse sync (with an overlay warning) when the room is
+ *     watching a different video than this page
  *   - show a small overlay (shadow DOM, bottom-right) with the
- *     room code, Sync now, Play/Pause for everyone, and Leave
+ *     room code, Sync now, Play/Pause for everyone, and Leave;
+ *     the overlay moves into the fullscreen element so it stays
+ *     visible in fullscreen
  */
 (function () {
   'use strict';
@@ -26,6 +35,7 @@
   var DRIFT_CHECK_MS = 5000;
   var REPORT_DEBOUNCE_MS = 300;
   var ECHO_GUARD_MS = 1200; // ignore local events right after applying remote state
+  var VIDEO_POLL_MS = 1000;
 
   var roomCode = null;
   var video = null;
@@ -35,27 +45,100 @@
   var reportTimer = null;
   var driftTimer = null;
   var lastKnownState = null;
+  var lastAppliedUpdatedAt = 0;
+  var currentVideoKey = '';
+  var buffering = false;
+  var pendingState = null; // remote state deferred until buffering ends
+  var videoMismatch = false;
+  var statusNote = ''; // transient overlay note (e.g. room reseeded)
 
-  /* ---------------- video discovery ---------------- */
+  // Single source of truth for overlay visibility; renderOverlay()
+  // derives every display property from state, so show/hide calls
+  // are idempotent and can never race each other.
+  var uiState = { visible: false };
+
+  function setOverlayVisible(visible) {
+    uiState.visible = !!visible;
+    renderOverlay();
+  }
+
+  /* ---------------- video discovery & SPA navigation ---------------- */
 
   function findVideo() {
     return document.querySelector('video.html5-main-video') ||
            document.querySelector('video');
   }
 
-  function waitForVideo(callback) {
-    var found = findVideo();
-    if (found) { callback(found); return; }
-    var observer = new MutationObserver(function () {
-      var v = findVideo();
-      if (v) {
-        observer.disconnect();
-        callback(v);
-      }
-    });
+  function pageVideoKey() {
+    return Party.videoKeyFromUrl(location.href);
+  }
+
+  function isAdShowing() {
+    var player = (video && video.closest && video.closest('.html5-video-player')) ||
+                 document.querySelector('#movie_player, .html5-video-player');
+    if (player && Party.hasAdClass(player.className)) return true;
+    return !!document.querySelector('.ad-showing');
+  }
+
+  function onVideoElementChanged(next) {
+    video = next;
+    buffering = false;
+    pendingState = null;
+    bindVideoEvents();
+    setOverlayVisible(!!video);
+    if (roomCode && lastKnownState && !videoMismatch) {
+      // Same video, new element (player rebuild): drift-gated
+      // re-apply only — never force-seek a stale position.
+      applyState(lastKnownState, {});
+    }
+    renderOverlay();
+  }
+
+  function onPageVideoChanged() {
+    // SPA navigation to a different video (or away from video
+    // pages): leave the old room state behind and re-seed from
+    // the new page. The old room's position is never applied here.
+    var oldCode = roomCode;
+    roomCode = null;
+    lastKnownState = null;
+    lastAppliedUpdatedAt = 0;
+    videoMismatch = false;
+    pendingState = null;
+    statusNote = '';
+    stopDriftChecks();
+    if (oldCode) {
+      chrome.runtime.sendMessage({ type: 'leave-party', code: oldCode }, function () {
+        void (chrome.runtime && chrome.runtime.lastError);
+      });
+    }
+    bootRoomForPage();
+    renderOverlay();
+  }
+
+  function checkVideoAndPage() {
+    var key = pageVideoKey();
+    if (key !== currentVideoKey) {
+      currentVideoKey = key;
+      onPageVideoChanged();
+    }
+    var current = findVideo();
+    if (current !== video) {
+      onVideoElementChanged(current);
+    }
+  }
+
+  function startVideoWatch() {
+    currentVideoKey = pageVideoKey();
+    // Persistent observer + poll: SPA pages may add the <video>
+    // long after load, and YouTube swaps players without a page
+    // reload. Neither watcher ever gives up.
+    var observer = new MutationObserver(function () { checkVideoAndPage(); });
     observer.observe(document.documentElement, { childList: true, subtree: true });
-    // Give up quietly after 30s — the page may simply have no video.
-    setTimeout(function () { observer.disconnect(); }, 30000);
+    setInterval(checkVideoAndPage, VIDEO_POLL_MS);
+    document.addEventListener('yt-navigate-finish', checkVideoAndPage);
+    document.addEventListener('yt-page-data-updated', checkVideoAndPage);
+    window.addEventListener('popstate', checkVideoAndPage);
+    checkVideoAndPage();
   }
 
   function videoState() {
@@ -74,11 +157,43 @@
   function applyState(state, opts) {
     if (!video || !state) return;
     opts = opts || {};
+
+    if (!opts.resetGuard && Party.isStaleBroadcast(state.updatedAt, lastAppliedUpdatedAt)) {
+      return; // delayed/duplicate broadcast — never rewind playback
+    }
+    if (!Party.videoUrlsMatch(state.videoUrl, location.href)) {
+      videoMismatch = true;
+      renderOverlay();
+      return;
+    }
+    videoMismatch = false;
     lastKnownState = state;
+
+    if (isAdShowing()) {
+      // Ads are isolated: don't seek or play/pause the ad. The
+      // drift check resyncs once the ad ends.
+      renderOverlay();
+      return;
+    }
+    if (buffering && !opts.forceSeek) {
+      // Seeking mid-buffer fights the player's own recovery;
+      // apply as soon as playback resumes.
+      pendingState = state;
+      renderOverlay();
+      return;
+    }
+
+    lastAppliedUpdatedAt = state.updatedAt;
     suppressLocalEventsUntil = Date.now() + ECHO_GUARD_MS;
 
+    var roomRate = typeof state.playbackRate === 'number' && state.playbackRate > 0
+      ? state.playbackRate : 1;
+    if (Math.abs((video.playbackRate || 1) - roomRate) > 0.01) {
+      try { video.playbackRate = roomRate; } catch (e) { /* rate not settable yet */ }
+    }
+
     var target = Party.expectedPosition(
-      state.position, state.updatedAt, Date.now(), state.playing);
+      state.position, state.updatedAt, Date.now(), state.playing, roomRate);
     target = Party.clampSeek(target, video.duration);
 
     var drift = Math.abs((video.currentTime || 0) - target);
@@ -97,21 +212,27 @@
   /* ---------------- reporting local state ---------------- */
 
   function reportLocalState(action) {
-    if (!roomCode || !video) return;
+    if (!roomCode || !video || videoMismatch) return;
+    if (isAdShowing()) return; // never broadcast ad positions
     if (Date.now() < suppressLocalEventsUntil) return; // echo of a remote change
     clearTimeout(reportTimer);
     reportTimer = setTimeout(function () {
-      if (!roomCode || !video) return;
+      if (!roomCode || !video || videoMismatch) return;
+      if (isAdShowing()) return;
       if (Date.now() < suppressLocalEventsUntil) return;
       chrome.runtime.sendMessage({
         type: 'sync-state',
         code: roomCode,
         position: video.currentTime || 0,
         playing: !video.paused && !video.ended,
+        playbackRate: video.playbackRate || 1,
         videoUrl: location.href,
         action: action || 'sync'
       }, function (response) {
-        if (response && response.state) lastKnownState = response.state;
+        if (response && response.state) {
+          lastKnownState = response.state;
+          lastAppliedUpdatedAt = response.state.updatedAt;
+        }
         renderOverlay();
       });
     }, REPORT_DEBOUNCE_MS);
@@ -123,6 +244,19 @@
     video.addEventListener('play', function () { reportLocalState('play'); });
     video.addEventListener('pause', function () { reportLocalState('pause'); });
     video.addEventListener('seeked', function () { reportLocalState('seek'); });
+    video.addEventListener('ended', function () { reportLocalState('pause'); });
+    video.addEventListener('ratechange', function () { reportLocalState('rate'); });
+    video.addEventListener('waiting', function () { buffering = true; });
+    function onBufferingEnd() {
+      buffering = false;
+      if (pendingState) {
+        var state = pendingState;
+        pendingState = null;
+        applyState(state, {});
+      }
+    }
+    video.addEventListener('playing', onBufferingEnd);
+    video.addEventListener('canplay', onBufferingEnd);
   }
 
   /* ---------------- drift correction ---------------- */
@@ -130,18 +264,42 @@
   function startDriftChecks() {
     stopDriftChecks();
     driftTimer = setInterval(function () {
-      if (!roomCode || !video) return;
+      if (!roomCode || !video || videoMismatch) return;
+      if (isAdShowing()) { renderOverlay(); return; }
+      if (buffering) return; // extrapolation paused while buffering
       chrome.runtime.sendMessage({ type: 'get-state', code: roomCode }, function (response) {
-        if (!response || !response.state || !video) return;
+        if (!video || !roomCode) return;
+        if (response && response.expired) {
+          // Room aged out: reseed at this tab's current position.
+          statusNote = 'Room expired — restarted at your current position.';
+          joinRoom(roomCode, video.currentTime || 0, !video.paused && !video.ended);
+          return;
+        }
+        if (!response || !response.state) return;
         var state = response.state;
+        if (!Party.videoUrlsMatch(state.videoUrl, location.href)) {
+          videoMismatch = true;
+          renderOverlay();
+          return;
+        }
+        if (Party.isStaleBroadcast(state.updatedAt, lastAppliedUpdatedAt) &&
+            lastKnownState && state.updatedAt === lastKnownState.updatedAt) {
+          // Same state as last tick: still correct drift against it.
+        }
         lastKnownState = state;
+        if (Party.shouldPauseExtrapolation(
+              { waiting: buffering, playbackRate: video.playbackRate },
+              state.playbackRate)) {
+          return;
+        }
         var drift = Party.computeDrift(
-          video.currentTime || 0, state.position, state.updatedAt, Date.now(), state.playing);
+          video.currentTime || 0, state.position, state.updatedAt,
+          Date.now(), state.playing, state.playbackRate);
         if (Party.shouldResync(drift)) {
-          applyState(state, { forceSeek: true });
+          applyState(state, { forceSeek: true, resetGuard: true });
         } else if (state.playing === video.paused) {
           // Play/pause fell out of step even though position is close.
-          applyState(state, {});
+          applyState(state, { resetGuard: true });
         }
       });
     }, DRIFT_CHECK_MS);
@@ -155,17 +313,28 @@
 
   function joinRoom(code, seedPosition, seedPlaying) {
     roomCode = Party.normalizeRoomCode(code);
+    videoMismatch = false;
     chrome.runtime.sendMessage({
       type: 'join-party',
       code: roomCode,
       videoUrl: location.href,
       position: typeof seedPosition === 'number' ? seedPosition : (video ? video.currentTime || 0 : 0),
-      playing: typeof seedPlaying === 'boolean' ? seedPlaying : (video ? !video.paused : false)
+      playing: typeof seedPlaying === 'boolean' ? seedPlaying : (video ? !video.paused : false),
+      playbackRate: video ? video.playbackRate || 1 : 1
     }, function (response) {
+      if (response && response.videoMismatch) {
+        videoMismatch = true;
+        lastKnownState = response.state || null;
+        renderOverlay();
+        return;
+      }
       if (response && response.state) {
+        if (response.expired) {
+          statusNote = 'That room had expired — restarted at your current position.';
+        }
         // Seek to where the room is now — the shared link's t=
         // plus however long the room has been playing since.
-        applyState(response.state, { forceSeek: true });
+        applyState(response.state, { forceSeek: true, resetGuard: true });
       }
       renderOverlay();
       startDriftChecks();
@@ -176,6 +345,10 @@
     var code = roomCode;
     roomCode = null;
     lastKnownState = null;
+    lastAppliedUpdatedAt = 0;
+    videoMismatch = false;
+    pendingState = null;
+    statusNote = '';
     stopDriftChecks();
     chrome.runtime.sendMessage({ type: 'leave-party', code: code }, function () {
       renderOverlay();
@@ -185,21 +358,26 @@
 
   function createRoomHere() {
     if (!video) return;
-    var code = Party.generateRoomCode();
     var position = video.currentTime || 0;
     chrome.runtime.sendMessage({
       type: 'create-party',
-      code: code,
+      code: Party.generateRoomCode(),
       videoUrl: location.href,
       position: position,
-      playing: !video.paused && !video.ended
+      playing: !video.paused && !video.ended,
+      playbackRate: video.playbackRate || 1
     }, function (response) {
       if (response && response.state) {
-        roomCode = code;
+        // The background may have regenerated the code on a
+        // collision — always adopt the code it returned.
+        roomCode = response.state.code;
         lastKnownState = response.state;
+        lastAppliedUpdatedAt = response.state.updatedAt;
+        videoMismatch = false;
+        statusNote = '';
         // Put the party params in the address bar so the URL is shareable.
         try {
-          history.replaceState(null, '', Party.buildPartyLink(location.href, code, position));
+          history.replaceState(null, '', Party.buildPartyLink(location.href, roomCode, position));
         } catch (e) { /* history may be restricted; overlay still shows the code */ }
         renderOverlay();
         startDriftChecks();
@@ -207,7 +385,42 @@
     });
   }
 
+  function bootRoomForPage() {
+    var fromLink = Party.parsePartyLink(location.href);
+    if (fromLink) {
+      joinRoom(fromLink.code,
+        fromLink.seconds === null ? undefined : fromLink.seconds,
+        true);
+      return;
+    }
+    // Maybe this tab already belongs to a room (e.g. after reload).
+    chrome.runtime.sendMessage({ type: 'get-state' }, function (response) {
+      if (response && response.state) {
+        if (!Party.videoUrlsMatch(response.state.videoUrl, location.href)) {
+          roomCode = response.state.code;
+          lastKnownState = response.state;
+          videoMismatch = true;
+          renderOverlay();
+          return;
+        }
+        roomCode = response.state.code;
+        applyState(response.state, { forceSeek: true, resetGuard: true });
+        startDriftChecks();
+      }
+      renderOverlay();
+    });
+  }
+
   /* ---------------- overlay (shadow DOM) ---------------- */
+
+  function placeOverlay() {
+    if (!overlayHost) return;
+    var target = document.fullscreenElement || document.webkitFullscreenElement ||
+                 document.documentElement;
+    if (overlayHost.parentNode !== target) {
+      target.appendChild(overlayHost);
+    }
+  }
 
   function ensureOverlay() {
     if (overlayHost) return;
@@ -291,53 +504,84 @@
       });
 
     overlayEls.sync.addEventListener('click', function () {
-      if (!roomCode) return;
+      if (!roomCode || videoMismatch) return;
       chrome.runtime.sendMessage({ type: 'get-state', code: roomCode }, function (response) {
-        if (response && response.state) applyState(response.state, { forceSeek: true });
+        if (response && response.state) {
+          applyState(response.state, { forceSeek: true, resetGuard: true });
+        }
       });
     });
     overlayEls.toggle.addEventListener('click', function () {
-      if (!roomCode || !video) return;
-      // Toggle locally first, then tell the room (bypassing the
-      // debounce/echo guard so everyone follows immediately).
+      if (!roomCode || !video || videoMismatch) return;
+      // Decide the target state before toggling: video.play() is
+      // async, so reading video.paused afterwards races. The
+      // captured value is what the room is told, and renderOverlay
+      // derives the button label from the same state.
+      var willPlay = video.paused;
       suppressLocalEventsUntil = 0;
-      if (video.paused) { video.play(); } else { video.pause(); }
+      if (willPlay) {
+        var p = video.play();
+        if (p && p.catch) p.catch(function () { /* autoplay blocked */ });
+      } else {
+        video.pause();
+      }
       chrome.runtime.sendMessage({
         type: 'sync-state',
         code: roomCode,
         position: video.currentTime || 0,
-        playing: !video.paused,
+        playing: willPlay,
+        playbackRate: video.playbackRate || 1,
         videoUrl: location.href,
-        action: video.paused ? 'pause' : 'play'
+        action: willPlay ? 'play' : 'pause'
       }, function (response) {
-        if (response && response.state) lastKnownState = response.state;
+        if (response && response.state) {
+          lastKnownState = response.state;
+          lastAppliedUpdatedAt = response.state.updatedAt;
+        }
         renderOverlay();
       });
+      renderOverlay();
     });
     overlayEls.leave.addEventListener('click', leaveRoom);
     overlayEls.start.addEventListener('click', createRoomHere);
 
-    document.documentElement.appendChild(overlayHost);
+    document.addEventListener('fullscreenchange', placeOverlay);
+    document.addEventListener('webkitfullscreenchange', placeOverlay);
+    placeOverlay();
   }
 
   function renderOverlay() {
     ensureOverlay();
+    placeOverlay();
+    overlayHost.style.display = uiState.visible ? 'block' : 'none';
     var inRoom = !!roomCode;
     overlayEls['room-actions'].style.display = inRoom ? 'flex' : 'none';
     overlayEls['start-actions'].style.display = inRoom ? 'none' : 'flex';
     overlayEls.code.style.display = inRoom ? 'block' : 'none';
+    overlayEls.sync.disabled = videoMismatch;
+    overlayEls.toggle.disabled = videoMismatch;
     if (inRoom) {
       overlayEls.code.textContent = roomCode;
       var state = lastKnownState;
       var position = video ? video.currentTime || 0 : (state ? state.position : 0);
       var playing = video ? !video.paused : (state ? state.playing : false);
-      overlayEls.status.textContent =
-        (playing ? 'Playing' : 'Paused') + ' · ' + Party.formatTimestamp(position) +
-        ' — share the link from the popup';
+      if (videoMismatch) {
+        overlayEls.status.textContent =
+          'This room is watching a different video — sync is off. ' +
+          'Open the room\u2019s video to join, or Leave.';
+      } else if (isAdShowing()) {
+        overlayEls.status.textContent = 'Ad playing — sync paused until it ends.';
+      } else if (statusNote) {
+        overlayEls.status.textContent = statusNote;
+      } else {
+        overlayEls.status.textContent =
+          (playing ? 'Playing' : 'Paused') + ' · ' + Party.formatTimestamp(position) +
+          ' — share the link from the popup';
+      }
       overlayEls.toggle.textContent = playing ? 'Pause for everyone' : 'Play for everyone';
     } else {
       overlayEls.status.textContent = video
-        ? 'Sync this video across your tabs.'
+        ? 'Sync this video across tabs in this browser.'
         : 'No video found on this page yet.';
     }
   }
@@ -349,6 +593,7 @@
 
     if (message.type === 'party-sync') {
       // Remote play/pause/seek from another tab in the room.
+      // Stale broadcasts are dropped inside applyState.
       if (message.state && message.state.code === roomCode) {
         applyState(message.state, { forceSeek: message.action === 'seek' });
       }
@@ -364,7 +609,10 @@
     if (message.type === 'party-joined') {
       // Popup created/joined a room for this tab.
       roomCode = Party.normalizeRoomCode(message.code);
-      if (message.state) applyState(message.state, { forceSeek: true });
+      videoMismatch = false;
+      if (message.state) {
+        applyState(message.state, { forceSeek: true, resetGuard: true });
+      }
       renderOverlay();
       startDriftChecks();
       sendResponse({ ok: true });
@@ -374,6 +622,10 @@
     if (message.type === 'party-left') {
       roomCode = null;
       lastKnownState = null;
+      lastAppliedUpdatedAt = 0;
+      videoMismatch = false;
+      pendingState = null;
+      statusNote = '';
       stopDriftChecks();
       renderOverlay();
       sendResponse({ ok: true });
@@ -385,36 +637,7 @@
 
   /* ---------------- boot ---------------- */
 
-  waitForVideo(function (v) {
-    video = v;
-    bindVideoEvents();
-    // YouTube swaps <video> elements on SPA navigation; rebind if needed.
-    setInterval(function () {
-      var current = findVideo();
-      if (current && current !== video) {
-        video = current;
-        bindVideoEvents();
-        if (roomCode && lastKnownState) applyState(lastKnownState, { forceSeek: true });
-        renderOverlay();
-      }
-    }, 2000);
-
-    var fromLink = Party.parsePartyLink(location.href);
-    if (fromLink) {
-      joinRoom(fromLink.code,
-        fromLink.seconds === null ? undefined : fromLink.seconds,
-        true);
-    } else {
-      // Maybe this tab already belongs to a room (e.g. after reload).
-      chrome.runtime.sendMessage({ type: 'get-state' }, function (response) {
-        if (response && response.state) {
-          roomCode = response.state.code;
-          applyState(response.state, { forceSeek: true });
-          startDriftChecks();
-        }
-        renderOverlay();
-      });
-    }
-    renderOverlay();
-  });
+  startVideoWatch();
+  bootRoomForPage();
+  renderOverlay();
 })();

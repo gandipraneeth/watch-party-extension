@@ -24,7 +24,7 @@
 <body>
 <main>
   <h1>Watch Party — Privacy Policy</h1>
-  <p class="meta">Last updated: 2026-12-18 · Applies to the Watch Party Chrome extension, version 1.0.0.</p>
+  <p class="meta">Last updated: 2026-12-18 · Applies to the Watch Party Chrome extension, version 1.0.1.</p>
 
   <div class="callout">
     <p>Watch Party is a local-only extension. It has <strong>no server, no accounts,
@@ -40,9 +40,11 @@
   <ul>
     <li>the 6-character room code,</li>
     <li>the video page URL the party was created on,</li>
-    <li>the playback position in seconds and whether the video is playing or paused,</li>
-    <li>the timestamp (wall-clock time) when that position was recorded, used to calculate
-        where the video should be now and to correct drift between tabs,</li>
+    <li>the playback position in seconds, whether the video is playing or paused, and the
+        playback rate,</li>
+    <li>the timestamps (wall-clock times) when the room was created and when that position
+        was recorded, used to calculate where the video should be now, to correct drift
+        between tabs, and to expire rooms after about 6 hours,</li>
     <li>the numeric tab ID of the tab that created the room (an internal browser tab
         number, not an account or device identifier).</li>
   </ul>

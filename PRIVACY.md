@@ -1,6 +1,6 @@
 # Watch Party — Privacy Policy
 
-_Last updated: 2026-12-18. Applies to the Watch Party Chrome extension, version 1.0.0._
+_Last updated: 2026-12-18. Applies to the Watch Party Chrome extension, version 1.0.1._
 
 Watch Party is a local-only extension. It has **no server, no accounts, no
 analytics, no advertising, and makes no network requests of its own.** Nothing
@@ -16,9 +16,11 @@ party you create or join in this browser:
 
 - the 6-character room code,
 - the video page URL the party was created on,
-- the playback position in seconds and whether the video is playing or paused,
-- the timestamp (wall-clock time) when that position was recorded, used to
-  calculate where the video should be now and to correct drift between tabs,
+- the playback position in seconds, whether the video is playing or paused,
+  and the playback rate,
+- the timestamps (wall-clock times) when the room was created and when that
+  position was recorded, used to calculate where the video should be now,
+  to correct drift between tabs, and to expire rooms after about 6 hours,
 - the numeric tab ID of the tab that created the room (an internal browser
   tab number, not an account or device identifier).
 

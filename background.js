@@ -16,11 +16,19 @@
  * Owns room state. Rooms live in chrome.storage.local under
  * `party:<CODE>`:
  *
- *   { code, videoUrl, position, playing, updatedAt, hostId }
+ *   { code, videoUrl, position, playing, playbackRate,
+ *     createdAt, updatedAt, hostId }
  *
  * `position` is the playback position (seconds) at wall-clock
  * `updatedAt` (ms epoch). Readers extrapolate the "current"
  * position with Party.expectedPosition / computeDrift.
+ * Rooms expire ~6h after `createdAt`: joining an expired room
+ * reseeds it at the joining tab's current position instead of
+ * extrapolating a stale position. Room codes are validated
+ * against the same alphabet as lib/party.js, and creating a room
+ * with a code that is already taken regenerates a fresh code
+ * instead of overwriting the existing room. Sync is refused when
+ * a tab's video does not match the room's videoUrl.
  *
  * Tab -> room membership lives in chrome.storage.session (falling
  * back to local) under `tabRoom:<tabId>`, so state survives the
@@ -46,6 +54,77 @@
 
 var PARTY_PREFIX = 'party:';
 var TAB_ROOM_PREFIX = 'tabRoom:';
+
+// Room-code validation mirrors lib/party.js (the background cannot
+// load it in both the Chromium service-worker and Firefox
+// event-page models without a build step). Keep in sync.
+var CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+var CODE_LENGTH = 6;
+var ROOM_TTL_MS = 6 * 60 * 60 * 1000;
+
+function isValidRoomCode(code) {
+  if (typeof code !== 'string') return false;
+  var normalized = code.trim().toUpperCase();
+  if (normalized.length !== CODE_LENGTH) return false;
+  for (var i = 0; i < normalized.length; i++) {
+    if (CODE_ALPHABET.indexOf(normalized[i]) === -1) return false;
+  }
+  return true;
+}
+
+function generateRoomCode() {
+  var code = '';
+  for (var i = 0; i < CODE_LENGTH; i++) {
+    code += CODE_ALPHABET[Math.floor(Math.random() * CODE_ALPHABET.length)];
+  }
+  return code;
+}
+
+function isRoomExpired(state, now) {
+  if (!state) return true;
+  var born = Number(state.createdAt);
+  if (!isFinite(born) || born <= 0) born = Number(state.updatedAt);
+  if (!isFinite(born) || born <= 0) return true;
+  return (typeof now === 'number' ? now : Date.now()) - born > ROOM_TTL_MS;
+}
+
+// Stable "which video" identity for a URL; mirrors
+// Party.videoKeyFromUrl in lib/party.js.
+function videoKeyFromUrl(url) {
+  if (typeof url !== 'string' || !url) return '';
+  var parsed;
+  try {
+    parsed = new URL(url);
+  } catch (e) {
+    return '';
+  }
+  var host = parsed.hostname.replace(/^www\./, '').replace(/^m\./, '');
+  if (host === 'youtu.be') {
+    var shortId = parsed.pathname.replace(/^\//, '').split('/')[0];
+    return shortId ? 'yt:' + shortId : '';
+  }
+  if (host === 'youtube.com' || host === 'music.youtube.com') {
+    var v = parsed.searchParams.get('v');
+    if (v) return 'yt:' + v;
+    var parts = parsed.pathname.split('/').filter(Boolean);
+    if ((parts[0] === 'shorts' || parts[0] === 'live' || parts[0] === 'embed') && parts[1]) {
+      return 'yt:' + parts[1];
+    }
+  }
+  var params = [];
+  parsed.searchParams.forEach(function (value, key) {
+    if (key !== 'party' && key !== 't') params.push(key + '=' + value);
+  });
+  params.sort();
+  return parsed.origin + parsed.pathname + (params.length ? '?' + params.join('&') : '');
+}
+
+function videoUrlsMatch(a, b) {
+  var ka = videoKeyFromUrl(a);
+  var kb = videoKeyFromUrl(b);
+  if (!ka || !kb) return true;
+  return ka === kb;
+}
 
 function partyKey(code) {
   return PARTY_PREFIX + String(code || '').trim().toUpperCase();
@@ -188,6 +267,8 @@ async function broadcastSync(state, action, fromTabId) {
 }
 
 function makeState(fields) {
+  var now = Date.now();
+  var rate = Number(fields.playbackRate);
   return {
     code: String(fields.code || '').trim().toUpperCase(),
     videoUrl: fields.videoUrl || '',
@@ -195,18 +276,39 @@ function makeState(fields) {
       ? Math.max(0, fields.position)
       : 0,
     playing: !!fields.playing,
-    updatedAt: Date.now(),
+    playbackRate: isFinite(rate) && rate > 0 ? rate : 1,
+    createdAt: typeof fields.createdAt === 'number' && fields.createdAt > 0
+      ? fields.createdAt
+      : now,
+    // updatedAt only ever moves forward, so receivers can drop
+    // stale broadcasts with a simple <= comparison.
+    updatedAt: typeof fields.updatedAt === 'number' && fields.updatedAt > now
+      ? fields.updatedAt
+      : now,
     hostId: fields.hostId !== undefined ? fields.hostId : null
   };
 }
 
 async function handleCreateParty(message, sender) {
   var tabId = sender && sender.tab ? sender.tab.id : message.tabId;
+  // Validate the requested code; regenerate on a bad format or a
+  // collision with a live room rather than overwriting it.
+  var code = isValidRoomCode(message.code)
+    ? String(message.code).trim().toUpperCase()
+    : null;
+  for (var attempt = 0; attempt < 20; attempt++) {
+    if (!code) code = generateRoomCode();
+    var existing = await getRoomState(code);
+    if (!existing || isRoomExpired(existing)) break;
+    code = null; // taken by a live room — try another code
+  }
+  if (!code) return { ok: false, error: 'could-not-allocate-code' };
   var state = makeState({
-    code: message.code,
+    code: code,
     videoUrl: message.videoUrl,
     position: message.position,
     playing: message.playing,
+    playbackRate: message.playbackRate,
     hostId: tabId !== undefined ? tabId : null
   });
   await saveRoomState(state);
@@ -216,19 +318,34 @@ async function handleCreateParty(message, sender) {
 
 async function handleJoinParty(message, sender) {
   var tabId = sender && sender.tab ? sender.tab.id : message.tabId;
-  var code = String(message.code || '').trim().toUpperCase();
+  if (!isValidRoomCode(message.code)) {
+    return { ok: false, error: 'invalid-code' };
+  }
+  var code = String(message.code).trim().toUpperCase();
   var state = await getRoomState(code);
-  if (!state) {
+  var expired = !!state && isRoomExpired(state);
+  if (!state || expired) {
     // First tab to arrive with this code seeds the room (e.g. from
-    // a shared link opened in a fresh browser profile).
+    // a shared link opened in a fresh browser profile). An expired
+    // room is reseeded at the joining tab's current position —
+    // never extrapolated from its stale state.
     state = makeState({
       code: code,
       videoUrl: message.videoUrl,
       position: message.position,
       playing: message.playing,
+      playbackRate: message.playbackRate,
       hostId: tabId !== undefined ? tabId : null
     });
     await saveRoomState(state);
+    await setTabRoom(tabId, code);
+    return { ok: true, state: state, expired: expired };
+  }
+  if (message.videoUrl && !videoUrlsMatch(state.videoUrl, message.videoUrl)) {
+    // The room is watching a different video. Refuse sync: do not
+    // enrol the tab and do not touch the room; the caller warns
+    // the user in the overlay.
+    return { ok: true, state: state, videoMismatch: true };
   }
   await setTabRoom(tabId, code);
   return { ok: true, state: state };
@@ -236,14 +353,27 @@ async function handleJoinParty(message, sender) {
 
 async function handleSyncState(message, sender) {
   var tabId = sender && sender.tab ? sender.tab.id : message.tabId;
-  var code = String(message.code || '').trim().toUpperCase();
+  if (!isValidRoomCode(message.code)) {
+    return { ok: false, error: 'invalid-code' };
+  }
+  var code = String(message.code).trim().toUpperCase();
   var existing = await getRoomState(code);
+  if (existing && !isRoomExpired(existing) && message.videoUrl &&
+      !videoUrlsMatch(existing.videoUrl, message.videoUrl)) {
+    // A tab on a different video must not hijack the room's
+    // position or overwrite its videoUrl.
+    return { ok: false, error: 'video-mismatch', state: existing };
+  }
+  var live = existing && !isRoomExpired(existing) ? existing : null;
   var state = makeState({
     code: code,
-    videoUrl: message.videoUrl || (existing && existing.videoUrl) || '',
+    videoUrl: message.videoUrl || (live && live.videoUrl) || '',
     position: message.position,
     playing: message.playing,
-    hostId: existing ? existing.hostId : (tabId !== undefined ? tabId : null)
+    playbackRate: message.playbackRate,
+    createdAt: live ? live.createdAt : undefined,
+    updatedAt: live ? live.updatedAt + 1 : undefined,
+    hostId: live ? live.hostId : (tabId !== undefined ? tabId : null)
   });
   await saveRoomState(state);
   await setTabRoom(tabId, code);
@@ -259,6 +389,12 @@ async function handleGetState(message, sender) {
   }
   if (!code) return { ok: true, state: null, code: null };
   var state = await getRoomState(code);
+  if (state && isRoomExpired(state)) {
+    // Expired rooms are gone, not extrapolated. The caller reseeds
+    // at its current position via join-party.
+    await deleteRoomState(code);
+    return { ok: true, state: null, code: code, expired: true };
+  }
   return { ok: true, state: state, code: code };
 }
 

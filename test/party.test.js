@@ -158,3 +158,98 @@ test('clampSeek keeps seeks inside the video', () => {
   assert.equal(Party.clampSeek(150, Infinity), 150); // live stream
   assert.equal(Party.clampSeek(NaN, 100), 0);
 });
+
+test('expectedPosition scales elapsed time by playback rate', () => {
+  const t0 = 1_700_000_000_000;
+  assert.equal(Party.expectedPosition(100, t0, t0 + 10_000, true, 1.5), 115);
+  assert.equal(Party.expectedPosition(100, t0, t0 + 10_000, true, 0.5), 105);
+  assert.equal(Party.expectedPosition(100, t0, t0 + 10_000, true, 0), 110); // bad rate -> 1
+  assert.equal(Party.computeDrift(115, 100, t0, t0 + 10_000, true, 1.5), 0);
+});
+
+test('isRoomExpired expires rooms older than the 6h TTL', () => {
+  const t0 = 1_700_000_000_000;
+  const hour = 60 * 60 * 1000;
+  assert.equal(Party.ROOM_TTL_MS, 6 * hour);
+  assert.equal(Party.isRoomExpired({ createdAt: t0, updatedAt: t0 }, t0 + hour), false);
+  assert.equal(Party.isRoomExpired({ createdAt: t0, updatedAt: t0 + 7 * hour }, t0 + 7 * hour), true);
+  // Exactly at the TTL boundary the room is still alive.
+  assert.equal(Party.isRoomExpired({ createdAt: t0 }, t0 + Party.ROOM_TTL_MS), false);
+  assert.equal(Party.isRoomExpired({ createdAt: t0 }, t0 + Party.ROOM_TTL_MS + 1), true);
+  // Legacy rooms without createdAt fall back to updatedAt.
+  assert.equal(Party.isRoomExpired({ updatedAt: t0 }, t0 + 7 * hour), true);
+  assert.equal(Party.isRoomExpired({ updatedAt: t0 }, t0 + hour), false);
+  // Missing state or timestamps count as expired.
+  assert.equal(Party.isRoomExpired(null, t0), true);
+  assert.equal(Party.isRoomExpired({}, t0), true);
+  // Custom TTL is honoured.
+  assert.equal(Party.isRoomExpired({ createdAt: t0 }, t0 + 2000, 1000), true);
+});
+
+test('videoUrlsMatch identifies the same video across URL forms', () => {
+  assert.equal(Party.videoUrlsMatch(
+    'https://www.youtube.com/watch?v=abc123&party=K7PX2Q&t=90',
+    'https://www.youtube.com/watch?v=abc123'), true);
+  assert.equal(Party.videoUrlsMatch(
+    'https://youtu.be/abc123?t=90',
+    'https://m.youtube.com/watch?v=abc123'), true);
+  assert.equal(Party.videoUrlsMatch(
+    'https://www.youtube.com/shorts/abc123',
+    'https://www.youtube.com/watch?v=abc123'), true);
+  assert.equal(Party.videoUrlsMatch(
+    'https://www.youtube.com/watch?v=abc123',
+    'https://www.youtube.com/watch?v=xyz789'), false);
+  assert.equal(Party.videoUrlsMatch(
+    'https://example.com/video?id=1&party=K7PX2Q',
+    'https://example.com/video?id=1'), true);
+  assert.equal(Party.videoUrlsMatch(
+    'https://example.com/video?id=1',
+    'https://example.com/video?id=2'), false);
+  // Missing data never counts as a mismatch.
+  assert.equal(Party.videoUrlsMatch('', 'https://www.youtube.com/watch?v=abc123'), true);
+  assert.equal(Party.videoUrlsMatch('not a url', 'https://example.com/v'), true);
+});
+
+test('isStaleBroadcast drops broadcasts that are not newer than the last applied', () => {
+  assert.equal(Party.isStaleBroadcast(2000, 1000), false); // newer: apply
+  assert.equal(Party.isStaleBroadcast(1000, 1000), true); // duplicate: drop
+  assert.equal(Party.isStaleBroadcast(500, 1000), true); // delayed: drop
+  assert.equal(Party.isStaleBroadcast(1000, 0), false); // nothing applied yet
+  assert.equal(Party.isStaleBroadcast(NaN, 1000), true); // unusable timestamp
+});
+
+test('findAvailableCode regenerates instead of overwriting a taken code', () => {
+  const taken = new Set(['AAAAAA', 'BBBBBB']);
+  const isTaken = (code) => taken.has(code);
+  // Free requested code is kept (normalised).
+  assert.equal(Party.findAvailableCode('k7px2q', isTaken, () => 0), 'K7PX2Q');
+  // Taken requested code regenerates: randomFn () => 0 yields AAAAAA
+  // (taken), so inject a sequence that lands on a free code.
+  const seq = [0, 0, 0, 0, 0, 0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5];
+  let i = 0;
+  const regenerated = Party.findAvailableCode('AAAAAA', isTaken, () => seq[i++]);
+  assert.ok(regenerated && !taken.has(regenerated));
+  assert.equal(Party.isValidRoomCode(regenerated), true);
+  // Invalid requested codes are replaced, never returned as-is.
+  assert.equal(Party.isValidRoomCode(Party.findAvailableCode('NOPE!', isTaken, () => 0.25)), true);
+  // Gives up (null) when every candidate is taken.
+  assert.equal(Party.findAvailableCode('AAAAAA', () => true, () => 0, 3), null);
+});
+
+test('shouldPauseExtrapolation pauses while buffering or off-rate', () => {
+  assert.equal(Party.shouldPauseExtrapolation({ waiting: true, playbackRate: 1 }, 1), true);
+  assert.equal(Party.shouldPauseExtrapolation({ waiting: false, playbackRate: 1.5 }, 1), true);
+  assert.equal(Party.shouldPauseExtrapolation({ waiting: false, playbackRate: 1 }, 1.5), true);
+  assert.equal(Party.shouldPauseExtrapolation({ waiting: false, playbackRate: 1.5 }, 1.5), false);
+  assert.equal(Party.shouldPauseExtrapolation({ waiting: false, playbackRate: 1 }, 1), false);
+  assert.equal(Party.shouldPauseExtrapolation(null, 1), false);
+});
+
+test('hasAdClass detects YouTube ad player classes', () => {
+  assert.equal(Party.hasAdClass('html5-video-player ad-showing'), true);
+  assert.equal(Party.hasAdClass('ad-interrupting'), true);
+  assert.equal(Party.hasAdClass('html5-video-player'), false);
+  assert.equal(Party.hasAdClass('not-ad-showing'), false);
+  assert.equal(Party.hasAdClass(''), false);
+  assert.equal(Party.hasAdClass(null), false);
+});

@@ -130,7 +130,7 @@
   function inviteLinkFor(state) {
     var base = (state && state.videoUrl) || (currentTab && currentTab.url) || '';
     var position = state
-      ? Party.expectedPosition(state.position, state.updatedAt, Date.now(), state.playing)
+      ? Party.expectedPosition(state.position, state.updatedAt, Date.now(), state.playing, state.playbackRate)
       : 0;
     return Party.buildPartyLink(base, state.code, position);
   }
@@ -144,7 +144,7 @@
     els['room-status'].hidden = false;
     els['room-code'].textContent = state.code;
     var position = Party.expectedPosition(
-      state.position, state.updatedAt, Date.now(), state.playing);
+      state.position, state.updatedAt, Date.now(), state.playing, state.playbackRate);
     els['room-detail'].textContent =
       (state.playing ? 'Playing' : 'Paused') + ' at ' +
       Party.formatTimestamp(position) +
@@ -162,7 +162,8 @@
       els['share-meta'].textContent =
         'Room ' + response.state.code + ' · starts at ' +
         Party.formatTimestamp(Party.expectedPosition(
-          response.state.position, response.state.updatedAt, Date.now(), response.state.playing));
+          response.state.position, response.state.updatedAt, Date.now(), response.state.playing, response.state.playbackRate)) +
+        ' · live sync works in this browser; the link shares the starting moment';
     } else {
       currentRoom = null;
     }
@@ -177,11 +178,10 @@
       var video = tabResponse && tabResponse.video;
       var position = video ? video.position : 0;
       var playing = video ? video.playing : false;
-      var code = Party.generateRoomCode();
 
       var response = await sendRuntime({
         type: 'create-party',
-        code: code,
+        code: Party.generateRoomCode(),
         videoUrl: currentTab.url,
         position: position,
         playing: playing,
@@ -191,6 +191,9 @@
         setStatus('Could not create the party. Try again.', 'error');
         return;
       }
+      // The background regenerates the code on a collision, so
+      // adopt the code it actually created.
+      var code = response.state.code;
 
       currentRoom = { code: code, state: response.state };
       var link = Party.buildPartyLink(currentTab.url, code, position);
@@ -236,12 +239,20 @@
     }
 
     setStatus('Joining party…');
+    var isYouTube = /^https:\/\/([^/]*\.)?youtube\.com\//i.test(targetUrl) ||
+      /^https:\/\/youtu\.be\//i.test(targetUrl);
     chrome.tabs.update(currentTab.id, { url: targetUrl }, function () {
       if (chrome.runtime.lastError) {
         setStatus('Could not open the invite link.', 'error');
         return;
       }
-      setStatus('Opening the party — the video will sync on load.', 'success');
+      // Auto-join on load only happens on YouTube, where the
+      // content script runs automatically. Elsewhere the page
+      // opens at the shared moment and sync starts once the user
+      // clicks "Enable on this tab".
+      setStatus(isYouTube
+        ? 'Opening the party — the video will sync on load.'
+        : 'Opening the link at the shared moment — then click "Enable on this tab" to sync.', 'success');
       window.close();
     });
   }
