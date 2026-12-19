@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Watch Party",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Watch videos together in sync (same browser): start a party, share a timestamped link, and keep every tab on the same moment.",
   "homepage_url": "https://github.com/gandipraneeth/watch-party-extension",
   "minimum_chrome_version": "121",

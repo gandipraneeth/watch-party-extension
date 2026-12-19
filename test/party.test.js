@@ -253,3 +253,124 @@ test('hasAdClass detects YouTube ad player classes', () => {
   assert.equal(Party.hasAdClass(''), false);
   assert.equal(Party.hasAdClass(null), false);
 });
+
+test('decideLocalEvent suppresses echoes of the applied state', () => {
+  const t0 = 1_700_000_000_000;
+  const guardUntil = t0 + 1200;
+  // Echo seek: remote seek to 40 (paused) lands at 40.1.
+  const appliedSeek = { position: 40, playing: false, playbackRate: 1, appliedAt: t0 };
+  assert.equal(Party.decideLocalEvent(appliedSeek,
+    { position: 40.1, playing: false, playbackRate: 1 }, t0 + 100, guardUntil), 'suppress');
+  // Echo pause: remote pause applied at the untouched position 12.67.
+  const appliedPause = { position: 12.67, playing: false, playbackRate: 1, appliedAt: t0 };
+  assert.equal(Party.decideLocalEvent(appliedPause,
+    { position: 12.67, playing: false, playbackRate: 1 }, t0 + 5, guardUntil), 'suppress');
+  // Echo play: remote play at 10; the play event lands 300ms later at 10.3.
+  const appliedPlay = { position: 10, playing: true, playbackRate: 1, appliedAt: t0 };
+  assert.equal(Party.decideLocalEvent(appliedPlay,
+    { position: 10.3, playing: true, playbackRate: 1 }, t0 + 300, guardUntil), 'suppress');
+  // Seek still in flight: position not settled, judged on seeked instead.
+  assert.equal(Party.decideLocalEvent(appliedPlay,
+    { position: 3, playing: true, playbackRate: 1, seeking: true }, t0 + 50, guardUntil), 'suppress');
+  // Rate echo: applied 1.5x, ratechange lands at 1.5x (10 + 0.1s * 1.5 = 10.15).
+  const appliedRate = { position: 10, playing: true, playbackRate: 1.5, appliedAt: t0 };
+  assert.equal(Party.decideLocalEvent(appliedRate,
+    { position: 10.15, playing: true, playbackRate: 1.5 }, t0 + 100, guardUntil), 'suppress');
+});
+
+test('decideLocalEvent reports genuine actions inside the guard window', () => {
+  const t0 = 1_700_000_000_000;
+  const guardUntil = t0 + 1200;
+  const appliedPause = { position: 12.67, playing: false, playbackRate: 1, appliedAt: t0 };
+  // Genuine seek elsewhere 5ms after a remote pause.
+  assert.equal(Party.decideLocalEvent(appliedPause,
+    { position: 35, playing: false, playbackRate: 1 }, t0 + 5, guardUntil), 'report');
+  // Genuine play 1ms after a remote pause.
+  assert.equal(Party.decideLocalEvent(appliedPause,
+    { position: 12.67, playing: true, playbackRate: 1 }, t0 + 1, guardUntil), 'report');
+  // Genuine pause after an applied play.
+  const appliedPlay = { position: 10, playing: true, playbackRate: 1, appliedAt: t0 };
+  assert.equal(Party.decideLocalEvent(appliedPlay,
+    { position: 10.2, playing: false, playbackRate: 1 }, t0 + 200, guardUntil), 'report');
+  // Genuine rate change after an applied rate.
+  const appliedRate = { position: 10, playing: true, playbackRate: 1.5, appliedAt: t0 };
+  assert.equal(Party.decideLocalEvent(appliedRate,
+    { position: 10.15, playing: true, playbackRate: 2 }, t0 + 100, guardUntil), 'report');
+  // Position epsilon boundary: +0.43s is an echo, +0.83s is genuine.
+  assert.equal(Party.decideLocalEvent(appliedPause,
+    { position: 13.1, playing: false, playbackRate: 1 }, t0 + 100, guardUntil), 'suppress');
+  assert.equal(Party.decideLocalEvent(appliedPause,
+    { position: 13.5, playing: false, playbackRate: 1 }, t0 + 100, guardUntil), 'report');
+});
+
+test('decideLocalEvent always reports outside the guard window', () => {
+  const t0 = 1_700_000_000_000;
+  const applied = { position: 10, playing: true, playbackRate: 1, appliedAt: t0 };
+  assert.equal(Party.decideLocalEvent(applied,
+    { position: 11.2, playing: true, playbackRate: 1 }, t0 + 1200, t0 + 1200), 'report');
+  assert.equal(Party.decideLocalEvent(null,
+    { position: 0, playing: false, playbackRate: 1 }, t0, t0 + 1200), 'report');
+});
+
+test('isUserIntentDivergence flags post-guard divergence that must be reported', () => {
+  const t0 = 1_700_000_000_000;
+  const appliedPause = { position: 12.67, playing: false, playbackRate: 1, appliedAt: t0 };
+  // Playing flip after an applied pause.
+  assert.equal(Party.isUserIntentDivergence(appliedPause,
+    { position: 12.67, playing: true, playbackRate: 1 }, t0 + 1250), true);
+  // Seek-like position jump after an applied pause.
+  assert.equal(Party.isUserIntentDivergence(appliedPause,
+    { position: 35, playing: false, playbackRate: 1 }, t0 + 1250), true);
+  // Still matching the applied state: nothing to report.
+  assert.equal(Party.isUserIntentDivergence(appliedPause,
+    { position: 12.67, playing: false, playbackRate: 1 }, t0 + 1250), false);
+  // Slow drift while playing (expected 11.25, off by 1.25): not user intent.
+  const appliedPlay = { position: 10, playing: true, playbackRate: 1, appliedAt: t0 };
+  assert.equal(Party.isUserIntentDivergence(appliedPlay,
+    { position: 12.5, playing: true, playbackRate: 1 }, t0 + 1250), false);
+  // Seek-like jump while playing (expected 11.25, at 15): user intent.
+  assert.equal(Party.isUserIntentDivergence(appliedPlay,
+    { position: 15, playing: true, playbackRate: 1 }, t0 + 1250), true);
+  // Autoplay-blocked play attempt is not user intent.
+  const blocked = { position: 10, playing: true, playbackRate: 1, appliedAt: t0, autoplayBlocked: true };
+  assert.equal(Party.isUserIntentDivergence(blocked,
+    { position: 10, playing: false, playbackRate: 1 }, t0 + 1250), false);
+  // Rate divergence is user intent.
+  assert.equal(Party.isUserIntentDivergence(appliedPlay,
+    { position: 11.25, playing: true, playbackRate: 1.5 }, t0 + 1250), true);
+});
+
+test('classifyDriftCorrection corrects slow drift but reports user jumps', () => {
+  const t0 = 1_700_000_000_000;
+  const roomPaused = { position: 40, playing: false, playbackRate: 1, updatedAt: t0 };
+  // In sync: nothing to do.
+  assert.equal(Party.classifyDriftCorrection(roomPaused,
+    { position: 40.5, playing: false, playbackRate: 1 },
+    { position: 40.5, playing: false, playbackRate: 1, at: t0 }, t0 + 5000), 'none');
+  const roomPlaying = { position: 100, playing: true, playbackRate: 1, updatedAt: t0 };
+  // Slow drift: local was already +3 ahead at the last tick and
+  // advanced smoothly (103 -> 108 over 5s): correct it.
+  assert.equal(Party.classifyDriftCorrection(roomPlaying,
+    { position: 108, playing: true, playbackRate: 1 },
+    { position: 103, playing: true, playbackRate: 1, at: t0 }, t0 + 5000), 'apply');
+  // Seek-like jump: playback explains 105, local is at 112: report.
+  assert.equal(Party.classifyDriftCorrection(roomPlaying,
+    { position: 112, playing: true, playbackRate: 1 },
+    { position: 100, playing: true, playbackRate: 1, at: t0 }, t0 + 5000), 'report');
+  // User paused since the last tick with no apply intervening: report.
+  assert.equal(Party.classifyDriftCorrection(roomPlaying,
+    { position: 105, playing: false, playbackRate: 1 },
+    { position: 100, playing: true, playbackRate: 1, at: t0 }, t0 + 5000), 'report');
+  // No sample (an apply intervened, e.g. autoplay retry): apply.
+  assert.equal(Party.classifyDriftCorrection(roomPlaying,
+    { position: 100, playing: false, playbackRate: 1 }, null, t0 + 5000), 'apply');
+  // Paused room, local seeked +5 since the sample: report.
+  assert.equal(Party.classifyDriftCorrection(roomPaused,
+    { position: 45, playing: false, playbackRate: 1 },
+    { position: 40, playing: false, playbackRate: 1, at: t0 }, t0 + 5000), 'report');
+  // Paused room, local already at 45 at the sample (the room
+  // moved, the local video did not jump): apply.
+  assert.equal(Party.classifyDriftCorrection(roomPaused,
+    { position: 45, playing: false, playbackRate: 1 },
+    { position: 45, playing: false, playbackRate: 1, at: t0 }, t0 + 5000), 'apply');
+});

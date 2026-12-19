@@ -10,10 +10,15 @@
  *     and keep watching for it across SPA navigations
  *   - auto-join when the URL carries ?party=CODE&t=SECONDS
  *   - apply remote play / pause / seek / rate without echo loops,
- *     ignoring stale broadcasts (updatedAt <= last applied)
+ *     ignoring stale broadcasts (updatedAt <= last applied);
+ *     local events inside the post-apply guard window are only
+ *     suppressed when they echo the applied state — a genuine
+ *     user action in that window reports immediately
  *   - report local play / pause / seek / rate to the background
  *   - drift-check every 5s and resync when off by more than 2s,
- *     pausing extrapolation while buffering or during ads
+ *     pausing extrapolation while buffering or during ads; a
+ *     divergence that looks like user intent (playing flip or
+ *     seek-like jump) is reported instead of reverted
  *   - isolate ads: never broadcast ad positions, never apply
  *     seeks while an ad is showing
  *   - refuse sync (with an overlay warning) when the room is
@@ -34,7 +39,7 @@
 
   var DRIFT_CHECK_MS = 5000;
   var REPORT_DEBOUNCE_MS = 300;
-  var ECHO_GUARD_MS = 1200; // ignore local events right after applying remote state
+  var ECHO_GUARD_MS = 1200; // window after applying remote state where local events are echo-checked
   var VIDEO_POLL_MS = 1000;
 
   var roomCode = null;
@@ -44,6 +49,10 @@
   var suppressLocalEventsUntil = 0;
   var reportTimer = null;
   var driftTimer = null;
+  var guardRecheckTimer = null;
+  var lastAppliedSnapshot = null; // {position, playing, playbackRate, appliedAt, autoplayBlocked}
+  var driftSample = null; // local state at the previous drift tick; null when an apply/report/stall intervened
+  var pendingLocalReport = null; // {at} while our latest local action is not yet reflected in the room state
   var lastKnownState = null;
   var lastAppliedUpdatedAt = 0;
   var currentVideoKey = '';
@@ -84,6 +93,7 @@
     video = next;
     buffering = false;
     pendingState = null;
+    driftSample = null; // new element: no local trajectory carries over
     bindVideoEvents();
     setOverlayVisible(!!video);
     if (roomCode && lastKnownState && !videoMismatch) {
@@ -105,6 +115,7 @@
     videoMismatch = false;
     pendingState = null;
     statusNote = '';
+    resetSyncTracking();
     stopDriftChecks();
     if (oldCode) {
       chrome.runtime.sendMessage({ type: 'leave-party', code: oldCode }, function () {
@@ -197,12 +208,35 @@
     target = Party.clampSeek(target, video.duration);
 
     var drift = Math.abs((video.currentTime || 0) - target);
-    if (opts.forceSeek || Party.shouldResync(drift)) {
+    var seeked = !!(opts.forceSeek || Party.shouldResync(drift));
+    if (seeked) {
       try { video.currentTime = target; } catch (e) { /* not seekable yet */ }
     }
+    // Record exactly what this apply enforced locally, so local
+    // events in the guard window can be judged echo-vs-genuine
+    // against it (Party.decideLocalEvent). Position is read back
+    // after the seek attempt: the target when seeking, the
+    // untouched position when no seek was needed.
+    var snapshot = {
+      position: video.currentTime || 0,
+      playing: !!state.playing,
+      playbackRate: roomRate,
+      appliedAt: Date.now(),
+      autoplayBlocked: false
+    };
+    lastAppliedSnapshot = snapshot;
+    driftSample = null; // an apply intervenes: no local trajectory to infer from
+    clearTimeout(guardRecheckTimer);
+    guardRecheckTimer = setTimeout(function () {
+      recheckAfterGuard(snapshot);
+    }, ECHO_GUARD_MS + 50);
     if (state.playing && video.paused) {
       var p = video.play();
-      if (p && p.catch) p.catch(function () { /* autoplay blocked; user can press play */ });
+      if (p && p.catch) p.catch(function () {
+        // Autoplay blocked; user can press play. The resulting
+        // local pause is not user intent and must not be reported.
+        if (lastAppliedSnapshot === snapshot) snapshot.autoplayBlocked = true;
+      });
     } else if (!state.playing && !video.paused) {
       video.pause();
     }
@@ -211,31 +245,122 @@
 
   /* ---------------- reporting local state ---------------- */
 
+  function localSnapshot() {
+    return {
+      position: video ? video.currentTime || 0 : 0,
+      playing: video ? !video.paused && !video.ended : false,
+      playbackRate: video ? video.playbackRate || 1 : 1,
+      seeking: video ? !!video.seeking : false
+    };
+  }
+
+  function adoptLocalStateAsKnown() {
+    // Optimistically treat our own action as the room state so
+    // drift checks cannot revert it before the background has
+    // stored and echoed it back.
+    var local = localSnapshot();
+    lastKnownState = {
+      code: roomCode,
+      position: local.position,
+      playing: local.playing,
+      playbackRate: local.playbackRate,
+      videoUrl: location.href,
+      updatedAt: Date.now()
+    };
+    pendingLocalReport = { at: Date.now() };
+    driftSample = null;
+  }
+
+  function sendSyncState(action) {
+    chrome.runtime.sendMessage({
+      type: 'sync-state',
+      code: roomCode,
+      position: video.currentTime || 0,
+      playing: !video.paused && !video.ended,
+      playbackRate: video.playbackRate || 1,
+      videoUrl: location.href,
+      action: action || 'sync'
+    }, function (response) {
+      pendingLocalReport = null;
+      if (response && response.state) {
+        lastKnownState = response.state;
+        lastAppliedUpdatedAt = response.state.updatedAt;
+        lastAppliedSnapshot = {
+          position: response.state.position,
+          playing: !!response.state.playing,
+          playbackRate: response.state.playbackRate || 1,
+          appliedAt: Date.now(),
+          autoplayBlocked: false
+        };
+      }
+      renderOverlay();
+    });
+  }
+
   function reportLocalState(action) {
     if (!roomCode || !video || videoMismatch) return;
     if (isAdShowing()) return; // never broadcast ad positions
-    if (Date.now() < suppressLocalEventsUntil) return; // echo of a remote change
+    var decision = Party.decideLocalEvent(
+      lastAppliedSnapshot, localSnapshot(), Date.now(), suppressLocalEventsUntil);
+    if (decision === 'suppress') return; // mere echo of the applied remote state
+    // Genuine user action (possibly inside the guard window):
+    // report it now, and clear the guard so follow-on events
+    // (e.g. seeked landing after a play) report too.
+    suppressLocalEventsUntil = 0;
+    clearTimeout(guardRecheckTimer);
+    guardRecheckTimer = null;
+    adoptLocalStateAsKnown();
     clearTimeout(reportTimer);
     reportTimer = setTimeout(function () {
       if (!roomCode || !video || videoMismatch) return;
       if (isAdShowing()) return;
-      if (Date.now() < suppressLocalEventsUntil) return;
-      chrome.runtime.sendMessage({
-        type: 'sync-state',
-        code: roomCode,
-        position: video.currentTime || 0,
-        playing: !video.paused && !video.ended,
-        playbackRate: video.playbackRate || 1,
-        videoUrl: location.href,
-        action: action || 'sync'
-      }, function (response) {
-        if (response && response.state) {
-          lastKnownState = response.state;
-          lastAppliedUpdatedAt = response.state.updatedAt;
-        }
-        renderOverlay();
-      });
+      // A newer remote apply may have landed during the debounce:
+      // re-judge, and only suppress if the current state now
+      // echoes that apply.
+      var recheck = Party.decideLocalEvent(
+        lastAppliedSnapshot, localSnapshot(), Date.now(), suppressLocalEventsUntil);
+      if (recheck === 'suppress') {
+        pendingLocalReport = null;
+        return;
+      }
+      sendSyncState(action);
     }, REPORT_DEBOUNCE_MS);
+  }
+
+  function recheckAfterGuard(snapshot) {
+    // Safety net at guard expiry: if the local state diverged
+    // from what was applied in a way that indicates user intent
+    // (playing flip, rate change, seek-like position jump),
+    // report it instead of letting the drift check revert it.
+    guardRecheckTimer = null;
+    if (!roomCode || !video || videoMismatch) return;
+    if (snapshot !== lastAppliedSnapshot) return; // superseded by a newer apply
+    if (isAdShowing() || buffering) return; // ad/pendingState paths resync later
+    if (Party.isUserIntentDivergence(snapshot, localSnapshot(), Date.now())) {
+      reportLocalState('sync');
+    }
+  }
+
+  function updateDriftSample() {
+    if (!video) { driftSample = null; return; }
+    var local = localSnapshot();
+    driftSample = {
+      position: local.position,
+      playing: local.playing,
+      playbackRate: local.playbackRate,
+      at: Date.now()
+    };
+  }
+
+  function resetSyncTracking() {
+    lastAppliedSnapshot = null;
+    driftSample = null;
+    pendingLocalReport = null;
+    suppressLocalEventsUntil = 0;
+    clearTimeout(guardRecheckTimer);
+    guardRecheckTimer = null;
+    clearTimeout(reportTimer);
+    reportTimer = null;
   }
 
   function bindVideoEvents() {
@@ -246,9 +371,13 @@
     video.addEventListener('seeked', function () { reportLocalState('seek'); });
     video.addEventListener('ended', function () { reportLocalState('pause'); });
     video.addEventListener('ratechange', function () { reportLocalState('rate'); });
-    video.addEventListener('waiting', function () { buffering = true; });
+    video.addEventListener('waiting', function () {
+      buffering = true;
+      driftSample = null; // a stall breaks the local trajectory; never read it as a seek jump
+    });
     function onBufferingEnd() {
       buffering = false;
+      driftSample = null;
       if (pendingState) {
         var state = pendingState;
         pendingState = null;
@@ -282,24 +411,38 @@
           renderOverlay();
           return;
         }
-        if (Party.isStaleBroadcast(state.updatedAt, lastAppliedUpdatedAt) &&
-            lastKnownState && state.updatedAt === lastKnownState.updatedAt) {
-          // Same state as last tick: still correct drift against it.
-        }
         lastKnownState = state;
+        if (pendingLocalReport && state.updatedAt < pendingLocalReport.at) {
+          // The room has not reflected our latest local action
+          // yet: never revert it against the pre-action state.
+          if (Date.now() - pendingLocalReport.at > 10000) {
+            pendingLocalReport = null;
+            reportLocalState('sync'); // the earlier report was lost; send it again
+          } else {
+            updateDriftSample();
+          }
+          return;
+        }
+        pendingLocalReport = null;
         if (Party.shouldPauseExtrapolation(
               { waiting: buffering, playbackRate: video.playbackRate },
               state.playbackRate)) {
+          updateDriftSample();
           return;
         }
-        var drift = Party.computeDrift(
-          video.currentTime || 0, state.position, state.updatedAt,
-          Date.now(), state.playing, state.playbackRate);
-        if (Party.shouldResync(drift)) {
-          applyState(state, { forceSeek: true, resetGuard: true });
-        } else if (state.playing === video.paused) {
-          // Play/pause fell out of step even though position is close.
-          applyState(state, { resetGuard: true });
+        var verdict = Party.classifyDriftCorrection(
+          state, localSnapshot(), driftSample, Date.now());
+        if (verdict === 'report') {
+          // Divergence looks like user intent (playing flip or
+          // seek-like jump): broadcast it instead of reverting.
+          reportLocalState('sync');
+        } else if (verdict === 'apply') {
+          var drift = Party.computeDrift(
+            video.currentTime || 0, state.position, state.updatedAt,
+            Date.now(), state.playing, state.playbackRate);
+          applyState(state, { forceSeek: Party.shouldResync(drift), resetGuard: true });
+        } else {
+          updateDriftSample();
         }
       });
     }, DRIFT_CHECK_MS);
@@ -349,6 +492,7 @@
     videoMismatch = false;
     pendingState = null;
     statusNote = '';
+    resetSyncTracking();
     stopDriftChecks();
     chrome.runtime.sendMessage({ type: 'leave-party', code: code }, function () {
       renderOverlay();
@@ -373,6 +517,9 @@
         roomCode = response.state.code;
         lastKnownState = response.state;
         lastAppliedUpdatedAt = response.state.updatedAt;
+        lastAppliedSnapshot = null; // room seeded from this tab; nothing applied yet
+        driftSample = null;
+        pendingLocalReport = null;
         videoMismatch = false;
         statusNote = '';
         // Put the party params in the address bar so the URL is shareable.
@@ -519,6 +666,11 @@
       // derives the button label from the same state.
       var willPlay = video.paused;
       suppressLocalEventsUntil = 0;
+      clearTimeout(guardRecheckTimer);
+      guardRecheckTimer = null;
+      lastAppliedSnapshot = null;
+      driftSample = null;
+      pendingLocalReport = { at: Date.now() };
       if (willPlay) {
         var p = video.play();
         if (p && p.catch) p.catch(function () { /* autoplay blocked */ });
@@ -534,9 +686,17 @@
         videoUrl: location.href,
         action: willPlay ? 'play' : 'pause'
       }, function (response) {
+        pendingLocalReport = null;
         if (response && response.state) {
           lastKnownState = response.state;
           lastAppliedUpdatedAt = response.state.updatedAt;
+          lastAppliedSnapshot = {
+            position: response.state.position,
+            playing: !!response.state.playing,
+            playbackRate: response.state.playbackRate || 1,
+            appliedAt: Date.now(),
+            autoplayBlocked: false
+          };
         }
         renderOverlay();
       });
@@ -626,6 +786,7 @@
       videoMismatch = false;
       pendingState = null;
       statusNote = '';
+      resetSyncTracking();
       stopDriftChecks();
       renderOverlay();
       sendResponse({ ok: true });

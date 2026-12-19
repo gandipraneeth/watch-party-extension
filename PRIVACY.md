@@ -1,6 +1,6 @@
 # Watch Party — Privacy Policy
 
-_Last updated: 2026-12-18. Applies to the Watch Party Chrome extension, version 1.0.1._
+_Last updated: 2026-12-19. Applies to the Watch Party Chrome extension, version 1.0.2._
 
 Watch Party is a local-only extension. It has **no server, no accounts, no
 analytics, no advertising, and makes no network requests of its own.** Nothing

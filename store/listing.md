@@ -1,7 +1,7 @@
 # Watch Party — Chrome Web Store listing (paste-ready)
 
 All copy below is written to describe the extension exactly as built in
-v1.0.1. Character counts were verified programmatically.
+v1.0.2. Character counts were verified programmatically.
 
 ## Store title (11 / 45 characters)
 
@@ -116,7 +116,7 @@ An earlier build requested `tabs`; it was removed before submission because it i
 
 ## Assets in this folder
 
-- `watch-party-1.0.1.zip` — upload package (manifest.json at zip root).
+- `watch-party-1.0.2.zip` — upload package (manifest.json at zip root).
 - `promo-tile-440x280.png` — small promo tile, 440×280.
 - `marquee-1400x560.png` — marquee promo tile, 1400×560.
 - `screenshot-1.png` — 1280×800, popup UI (create party / invite link / join).
