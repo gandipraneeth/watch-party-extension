@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Watch Party icon">
+  <!-- Original mark: a play triangle flanked by two "party" dots
+       (friends watching together) on a violet rounded square. -->
+  <rect x="2" y="2" width="124" height="124" rx="28" fill="#6d28d9"/>
+  <rect x="2" y="2" width="124" height="124" rx="28" fill="url(#sheen)"/>
+  <defs>
+    <linearGradient id="sheen" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="0.55" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <!-- play triangle -->
+  <path d="M52 40 L90 64 L52 88 Z" fill="#ffffff"/>
+  <!-- party dots: two friends -->
+  <circle cx="34" cy="46" r="8" fill="#fbbf24"/>
+  <circle cx="34" cy="82" r="8" fill="#34d399"/>
+</svg>

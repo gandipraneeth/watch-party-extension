@@ -1,22 +1,136 @@
-# 🎬 Watch Party Extension
+# 🎬 Watch Party
 
-> Watch videos together with friends, in sync — wherever you are.
+> Watch videos together, in sync — same video, same moment.
 
-A browser extension for shared watching: start a party, share it with friends, and enjoy the same moment at the same time.
+A Manifest V3 Chrome extension for shared watching. Start a party on a
+video, share the invite link, and everyone who opens it lands at the
+same timestamp — with play, pause, and seek kept in sync across tabs.
 
-## ✨ The idea
+## ✨ Features
 
-- 🎬 Synced playback with friends
-- 💬 Shared moments, even from far away
-- 🌐 Works right in your browser
+- **Create a party** from the popup: generates a 6-character room code
+  (unambiguous alphabet — no `0/O` or `1/I` mix-ups) and a shareable
+  invite link carrying the video URL, room code, and current timestamp.
+- **Join by link or code**: paste an invite link or bare code in the
+  popup, or just open an invite link — the content script auto-joins
+  and seeks to where the room is *now* (link timestamp + elapsed time).
+- **Synced playback**: play, pause, and seek in one tab propagate to
+  every other tab in the room through the background service worker.
+- **Drift correction**: every 5 seconds each tab compares its position
+  with the room state and resyncs if it has drifted more than 2 seconds.
+- **In-page overlay**: room code, *Sync now*, *Play/Pause for
+  everyone*, and *Leave* — rendered in a shadow DOM so page styles
+  can't break it (or vice versa).
+- **Works on YouTube automatically**, and on any other HTML5-video page
+  via the popup's *Enable on this tab* button.
 
-## Status
+## 🎯 Honest scope (MVP)
 
-🚧 In progress.
+This build syncs **tabs within the same browser** using
+`chrome.storage.local`, and shares **timestamped links across devices**:
+a friend on another machine who opens your invite link starts at the
+right moment and can then keep their own tabs in sync.
 
-## 🚀 Try it locally
+True real-time sync *across devices* needs a server — browsers can't
+message each other directly. The state shape and message protocol were
+designed so a server can drop in without changing the content script's
+mental model; see [Upgrade path](#-upgrade-path-to-real-time-cross-device-sync).
 
-1. Clone this repository
-2. Open `chrome://extensions` in Chrome
-3. Turn on **Developer mode**
-4. Click **Load unpacked** and select this folder
+## 🚀 Install (load unpacked)
+
+1. Clone this repository.
+2. Open `chrome://extensions` in Chrome (or any Chromium browser).
+3. Turn on **Developer mode**.
+4. Click **Load unpacked** and select this folder.
+5. Pin the Watch Party icon to the toolbar for easy access.
+
+## 🍿 How to use
+
+**Create a party**
+
+1. Open a video (YouTube works out of the box; elsewhere, click
+   *Enable on this tab* in the popup first).
+2. Click the Watch Party icon → **Create party**.
+3. Copy the invite link and send it to friends.
+
+**Join a party**
+
+- Open an invite link someone sent you — that's it. You'll seek to the
+  party's current moment automatically, or
+- Click the Watch Party icon, paste the link or room code, and hit
+  **Join party**.
+
+**During the party**
+
+- The overlay (bottom-right of the page) shows the room code and lets
+  anyone press *Play/Pause for everyone*, *Sync now* (jump back in
+  sync), or *Leave*.
+- Pausing or seeking with the normal player controls also syncs
+  everyone else.
+
+## 🔐 Permissions, explained
+
+| Permission | Why |
+|---|---|
+| `storage` | Room state (`party:<code>`) and tab→room membership live in local/session storage. |
+| `activeTab` | Lets the popup read the current tab's video position when you click the extension icon. |
+| `tabs` | The background worker broadcasts sync messages to the tabs in a room and cleans up when tabs close. |
+| `scripting` | Powers *Enable on this tab*: injects the content script into non-YouTube video pages, only when you click. |
+| Host: `*.youtube.com` | The content script runs automatically on YouTube. No other site is touched unless you enable it manually. |
+
+## 🕵️ Privacy
+
+- Everything is stored **locally** in your browser (`chrome.storage`).
+- The extension makes **no network requests** — no analytics, no
+  accounts, no tracking.
+- Invite links contain only the video URL, a random room code, and a
+  timestamp. Sharing one shares nothing about you.
+
+## 🛠️ Development
+
+```
+manifest.json        Manifest V3 declaration
+background.js        Service worker: room state + message routing/broadcast
+content.js           Video discovery, sync application, drift checks, overlay
+lib/party.js         Pure logic (room codes, links, timestamps, drift) — UMD
+popup.html/.css/.js  Toolbar popup UI
+icons/               icon.svg source + generated PNGs (16/48/128)
+test/party.test.js   node:test suite for lib/party.js
+```
+
+Run the tests (no dependencies, Node ≥ 18):
+
+```bash
+node --test
+node --check background.js && node --check content.js && node --check popup.js && node --check lib/party.js
+```
+
+To regenerate the PNG icons from the design in `icons/icon.svg`, draw
+the mark (play triangle + two party dots on a violet rounded square)
+at 16/48/128 px — any image editor or a few lines of Pillow will do.
+
+## 🔭 Upgrade path to real-time cross-device sync
+
+The MVP's room state and message protocol are already server-shaped.
+To sync across devices, add a small WebSocket room server:
+
+- **State** (unchanged): `{ code, videoUrl, position, playing, updatedAt, hostId }`,
+  held in memory (or Redis) keyed by room code.
+- **Client → server**: `create-party`, `join-party`, `sync-state`,
+  `leave-party` — the exact message types `background.js` handles
+  today, sent over `wss://…/party` instead of `chrome.runtime`.
+- **Server → clients**: on `sync-state`, store the new state and fan
+  out `{ type: 'party-sync', state, action }` to every other socket
+  in the room — mirroring `broadcastSync()` in `background.js`.
+- **Client changes**: `background.js` keeps a WebSocket per room and
+  forwards messages; `content.js`, `popup.js`, and `lib/party.js`
+  (drift math, link format) need no changes. Drift correction and
+  echo-guard logic already tolerate network latency, since positions
+  are always extrapolated from `updatedAt`.
+- **Room lifecycle**: expire rooms after, say, 6 hours of inactivity;
+  no accounts needed — the 6-character code (32⁶ ≈ 1.07 billion
+  combinations) is the capability, same as the invite link today.
+
+## 📄 License
+
+MIT © 2026 gandipraneeth — see [LICENSE](LICENSE).
