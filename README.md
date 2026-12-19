@@ -146,4 +146,6 @@ To sync across devices, add a small WebSocket room server:
 
 ## 📄 License
 
-MIT © 2026 gandipraneeth — see [LICENSE](LICENSE).
+MIT © 2026 Praneeth Gandi — see [LICENSE](LICENSE).
+
+Built by [Praneeth Gandi](https://github.com/gandipraneeth).
