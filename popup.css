@@ -111,3 +111,5 @@ input::placeholder { color: #8f86bd; }
 .status.success { color: #86efac; }
 
 .footer { color: #8f86bd; font-size: 11px; margin: 0 2px; }
+.footer a { color: #a78bfa; text-decoration: none; font-weight: 600; }
+.footer a:hover { text-decoration: underline; }

@@ -81,6 +81,25 @@ async function saveRoomState(state) {
   return state;
 }
 
+async function deleteRoomState(code) {
+  if (!code) return;
+  await storageRemove(chrome.storage.local, partyKey(code));
+}
+
+/**
+ * Delete a room's stored state once no tab belongs to it any more,
+ * so leaving (or closing the last tab) actually removes the room
+ * from chrome.storage.local instead of leaving it behind forever.
+ * A later visit via an invite link simply seeds a fresh room.
+ */
+async function cleanupRoomIfEmpty(code) {
+  if (!code) return;
+  var remaining = await tabsInRoom(code);
+  if (remaining.length === 0) {
+    await deleteRoomState(code);
+  }
+}
+
 async function getTabRoom(tabId) {
   if (tabId === undefined || tabId === null) return null;
   var key = tabRoomKey(tabId);
@@ -208,6 +227,7 @@ async function handleLeaveParty(message, sender) {
   var tabId = sender && sender.tab ? sender.tab.id : message.tabId;
   var code = message.code || (await getTabRoom(tabId));
   await clearTabRoom(tabId);
+  await cleanupRoomIfEmpty(code);
   return { ok: true, code: code || null };
 }
 
@@ -239,6 +259,8 @@ chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
   return true; // keep the message channel open for the async response
 });
 
-chrome.tabs.onRemoved.addListener(function (tabId) {
-  clearTabRoom(tabId);
+chrome.tabs.onRemoved.addListener(async function (tabId) {
+  var code = await getTabRoom(tabId);
+  await clearTabRoom(tabId);
+  await cleanupRoomIfEmpty(code);
 });

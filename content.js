@@ -303,7 +303,7 @@
       overlayEls.toggle.textContent = playing ? 'Pause for everyone' : 'Play for everyone';
     } else {
       overlayEls.status.textContent = video
-        ? 'Sync this video with friends.'
+        ? 'Sync this video across your tabs.'
         : 'No video found on this page yet.';
     }
   }

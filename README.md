@@ -72,19 +72,32 @@ mental model; see [Upgrade path](#-upgrade-path-to-real-time-cross-device-sync).
 
 | Permission | Why |
 |---|---|
-| `storage` | Room state (`party:<code>`) and tab→room membership live in local/session storage. |
-| `activeTab` | Lets the popup read the current tab's video position when you click the extension icon. |
-| `tabs` | The background worker broadcasts sync messages to the tabs in a room and cleans up when tabs close. |
+| `storage` | Room state (`party:<code>`) lives in `chrome.storage.local`; tab→room membership lives in `chrome.storage.session` (cleared when the browser closes). |
+| `activeTab` | When you open the popup, lets it read the current tab's URL and video position and inject the content script on request. Temporary, per-tab, and only after you invoke the extension. |
 | `scripting` | Powers *Enable on this tab*: injects the content script into non-YouTube video pages, only when you click. |
-| Host: `*.youtube.com` | The content script runs automatically on YouTube. No other site is touched unless you enable it manually. |
+| Host: `https://*.youtube.com/*` | The content script runs automatically on YouTube. No other site is touched unless you enable it manually. |
+
+The broad `tabs` permission is deliberately **not** requested: messaging
+tabs in a room, listening for tab closure, querying the active tab, and
+navigating it to an invite link don't need it, and `activeTab` already
+covers the active tab's URL.
 
 ## 🕵️ Privacy
 
-- Everything is stored **locally** in your browser (`chrome.storage`).
+Full policy: [PRIVACY.md](PRIVACY.md) (also bundled as `privacy.html`,
+linked from the popup footer).
+
+- Everything is stored **locally** in your browser (`chrome.storage`):
+  room state (code, video URL, playback position/playing state,
+  timestamp, host tab ID) in local storage, tab→room membership in
+  session storage.
 - The extension makes **no network requests** — no analytics, no
-  accounts, no tracking.
+  accounts, no tracking, no server.
 - Invite links contain only the video URL, a random room code, and a
   timestamp. Sharing one shares nothing about you.
+- **Leave** removes your tab from the room; when the last tab leaves
+  or closes, the room's stored state is deleted. Removing the
+  extension deletes all of its storage.
 
 ## 🛠️ Development
 
